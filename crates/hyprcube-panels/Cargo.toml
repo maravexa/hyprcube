@@ -10,6 +10,7 @@ readme.workspace = true
 description = "Settings panels and form models for HyprCube"
 
 [dependencies]
+resvg.workspace = true
 hyprcube-core = { workspace = true }
 hyprcube-hyprconf = { workspace = true }
 tiny-skia = { workspace = true }

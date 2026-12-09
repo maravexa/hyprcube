@@ -20,10 +20,27 @@ impl Color {
         Self { r, g, b, a }
     }
 
+    /// Choose black or white ink by WCAG relative luminance.
+    pub fn contrasting_ink(&self) -> Self {
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luma = 0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b);
+        let ink = if luma > 0.179 { 0.0 } else { 1.0 };
+        Self::new(ink, ink, ink, 1.0)
+    }
+
     /// Parse a hex color string: `#rrggbb` or `#rrggbbaa`.
     pub fn from_hex(hex: &str) -> Result<Self, ColorError> {
         let hex = hex.strip_prefix('#').unwrap_or(hex);
 
+        if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(ColorError::InvalidHex(hex.into()));
+        }
         match hex.len() {
             6 => {
                 let r = u8::from_str_radix(&hex[0..2], 16)

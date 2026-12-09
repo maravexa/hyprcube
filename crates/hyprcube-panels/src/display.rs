@@ -134,6 +134,7 @@ pub struct DisplayPanel {
     scale_slider: Slider,
     transform_dropdown: Dropdown,
     enabled_toggle: Toggle,
+    toggle_focused: bool,
 }
 
 // ── Sync IPC helpers ──────────────────────────────────────────────────────────
@@ -275,6 +276,7 @@ impl DisplayPanel {
             refresh_dropdown: Dropdown::new("monitor.refresh", ref_opts, 1),
             scale_slider: Slider::new("monitor.scale", 1.0, 0.5, 3.0, 0.25),
             transform_dropdown: Dropdown::new("monitor.transform", trn_opts, 0),
+            toggle_focused: false,
             enabled_toggle: Toggle::new("monitor.enabled", true),
         };
         panel.sync_widgets();
@@ -758,7 +760,7 @@ impl SettingsPanel for DisplayPanel {
                 bounds.x + H_PAD,
                 bounds.y + VIZ_H + 34.0,
                 (font_size - 1.0).max(9.0),
-                overlay,
+                fg,
                 bounds.width - H_PAD * 2.0,
             );
             let graphics = format!(
@@ -779,7 +781,7 @@ impl SettingsPanel for DisplayPanel {
                 bounds.x + H_PAD,
                 bounds.y + VIZ_H + 54.0,
                 (font_size - 2.0).max(8.0),
-                overlay,
+                fg,
                 bounds.width - H_PAD * 2.0,
             );
         }
@@ -796,7 +798,7 @@ impl SettingsPanel for DisplayPanel {
             for (row, lbl) in row_labels.iter().enumerate() {
                 let lr = self.label_rect(bounds, row, font_size);
                 ctx.text
-                    .draw_text(pixmap, lbl, lr.x, lr.y, font_size, overlay, lr.width);
+                    .draw_text(pixmap, lbl, lr.x, lr.y, font_size, fg, lr.width);
             }
             self.resolution_dropdown
                 .paint(pixmap, self.widget_rect(bounds, 0), ctx);
@@ -806,6 +808,10 @@ impl SettingsPanel for DisplayPanel {
                 .paint(pixmap, self.widget_rect(bounds, 2), ctx);
             self.transform_dropdown
                 .paint(pixmap, self.widget_rect(bounds, 3), ctx);
+            if self.toggle_focused {
+                let r = self.widget_rect(bounds, 4);
+                fill_rounded_rect(pixmap, r.x - 7., r.y, 3., r.height, 1.5, fg);
+            }
             self.enabled_toggle
                 .paint(pixmap, self.widget_rect(bounds, 4), ctx);
 
@@ -820,6 +826,21 @@ impl SettingsPanel for DisplayPanel {
     }
 
     fn event(&mut self, event: &Event, bounds: Rect) -> EventResponse {
+        match event {
+            Event::KeyPress { key, .. }
+                if matches!(key.as_str(), "Tab" | "BackTab") && self.selected.is_some() =>
+            {
+                self.toggle_focused = true;
+                return EventResponse {
+                    consumed: true,
+                    action: None,
+                };
+            }
+            Event::PointerDown { x, y } => {
+                self.toggle_focused = self.widget_rect(bounds, 4).contains(*x, *y);
+            }
+            _ => {}
+        }
         let viz = Rect {
             x: bounds.x,
             y: bounds.y,
@@ -928,6 +949,13 @@ impl DisplayPanel {
             self.widget_rect(bounds, 4),
         ];
 
+        if self.toggle_focused && matches!(event, Event::KeyPress { .. }) {
+            let resp = self.enabled_toggle.event(event, &rects[4]);
+            if resp.consumed {
+                self.apply_selected();
+            }
+            return resp;
+        }
         // Resolution dropdown — rebuild refresh list on change
         {
             let resp = self.resolution_dropdown.event(event, &rects[0]);
@@ -963,6 +991,9 @@ impl DisplayPanel {
         }
         // Enabled toggle
         {
+            if matches!(event, Event::KeyPress { .. }) {
+                return EventResponse::ignored();
+            }
             let resp = self.enabled_toggle.event(event, &rects[4]);
             if resp.consumed {
                 self.apply_selected();

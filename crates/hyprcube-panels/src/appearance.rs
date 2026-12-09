@@ -21,13 +21,23 @@ const ROW_GAP: f32 = 8.0;
 const LABEL_H: f32 = 20.0;
 const PICKER_ROW_H: f32 = 32.0; // collapsed picker height
 
-const COLOR_FIELDS: [(&str, &str); 6] = [
+const COLOR_FIELDS: [(&str, &str); 16] = [
     ("colors.background", "Background"),
     ("colors.foreground", "Foreground"),
     ("colors.accent", "Accent"),
     ("colors.urgent", "Urgent"),
     ("colors.surface", "Surface"),
-    ("colors.overlay", "Overlay"),
+    ("colors.overlay", "Separator"),
+    ("colors.emphasis", "Bright accent"),
+    ("colors.muted", "Secondary text"),
+    ("colors.selection", "Selection fill"),
+    ("colors.panel_background", "Panel background"),
+    ("colors.panel_foreground", "Panel text"),
+    ("colors.panel_accent", "Panel accent"),
+    ("colors.panel_separator", "Panel separator"),
+    ("colors.panel_active", "Active workspace"),
+    ("colors.panel_inactive", "Inactive workspace"),
+    ("colors.panel_active_text", "Active workspace text"),
 ];
 
 // ── Layout computation ──────────────────────────────────────────────────────
@@ -37,9 +47,9 @@ struct PanelLayout {
     preset_label_y: f32,
     preset_drop_y: f32,
     preset_drop_h: f32,
-    color_label_y: [f32; 6],
-    color_pick_y: [f32; 6],
-    color_pick_h: [f32; 6],
+    color_label_y: [f32; COLOR_FIELDS.len()],
+    color_pick_y: [f32; COLOR_FIELDS.len()],
+    color_pick_h: [f32; COLOR_FIELDS.len()],
     typography_y: f32,
     font_family_row_y: f32,
     mono_family_row_y: f32,
@@ -54,6 +64,8 @@ struct PanelLayout {
 
 pub struct AppearancePanel {
     palette: Arc<Mutex<Palette>>,
+    saved: Palette,
+    palette_focus: Option<usize>,
     preset_dropdown: Dropdown,
     color_pickers: Vec<InlineColorPicker>,
     font_family: TextInput,
@@ -84,7 +96,14 @@ impl AppearancePanel {
             .chain(std::iter::once("Custom".to_string()))
             .collect();
 
-        let preset_dropdown = Dropdown::new("palette.preset", preset_names, 0);
+        let preset_dropdown = Dropdown::new(
+            "palette.preset",
+            preset_names,
+            presets
+                .iter()
+                .position(|(_, p)| p.colors == pal.colors)
+                .unwrap_or(presets.len()),
+        );
 
         let color_pickers = COLOR_FIELDS
             .iter()
@@ -96,6 +115,8 @@ impl AppearancePanel {
             .collect();
 
         Self {
+            saved: pal.clone(),
+            palette_focus: None,
             palette,
             preset_dropdown,
             color_pickers,
@@ -119,16 +140,9 @@ impl AppearancePanel {
 
     fn sync_widgets_from_palette(&mut self) {
         let pal = self.palette.lock().unwrap().clone();
-        let hexes = [
-            &pal.colors.background,
-            &pal.colors.foreground,
-            &pal.colors.accent,
-            &pal.colors.urgent,
-            &pal.colors.surface,
-            &pal.colors.overlay,
-        ];
-        for (picker, hex) in self.color_pickers.iter_mut().zip(hexes.iter()) {
-            let color = Color::from_hex(hex).unwrap_or(Color::new(0.5, 0.5, 0.5, 1.0));
+        for (picker, (key, _)) in self.color_pickers.iter_mut().zip(COLOR_FIELDS) {
+            let hex = color_hex_from_palette(&pal, key);
+            let color = Color::from_hex(&hex).unwrap_or(Color::new(0.5, 0.5, 0.5, 1.0));
             picker.set_color(color);
         }
         self.font_family.value = pal.fonts.family.clone();
@@ -141,7 +155,7 @@ impl AppearancePanel {
     fn apply_preset(&mut self, idx: usize) {
         let presets = Palette::builtin_presets();
         if let Some((_, preset)) = presets.into_iter().nth(idx) {
-            *self.palette.lock().unwrap() = preset;
+            self.palette.lock().unwrap().colors = preset.colors;
             self.sync_widgets_from_palette();
         }
     }
@@ -154,7 +168,7 @@ impl AppearancePanel {
         let mut y = 0.0_f32;
 
         let palette_section_y = y;
-        y += SECTION_H;
+        y += SECTION_H + 30.0;
 
         let preset_label_y = y;
         y += LABEL_H;
@@ -167,12 +181,11 @@ impl AppearancePanel {
         };
         y += preset_drop_h + ROW_GAP;
 
-        let mut color_label_y = [0.0f32; 6];
-        let mut color_pick_y = [0.0f32; 6];
-        let mut color_pick_h = [0.0f32; 6];
-        for i in 0..6 {
-            color_label_y[i] = y;
-            y += LABEL_H;
+        let mut color_label_y = [0.0f32; COLOR_FIELDS.len()];
+        let mut color_pick_y = [0.0f32; COLOR_FIELDS.len()];
+        let mut color_pick_h = [0.0f32; COLOR_FIELDS.len()];
+        for i in 0..COLOR_FIELDS.len() {
+            color_label_y[i] = y + 6.0;
             color_pick_y[i] = y;
             let ph = if self.color_pickers[i].expanded {
                 EXPANDED_H
@@ -226,9 +239,9 @@ impl AppearancePanel {
     /// Compute the header-only bounds for picker `i` (32px tall, same x/width as the full picker).
     fn picker_header_wb(&self, bounds: &Rect, screen_pick_y: f32) -> Rect {
         Rect {
-            x: bounds.x + H_PAD,
+            x: bounds.x + bounds.width * 0.36,
             y: screen_pick_y,
-            width: bounds.width - H_PAD * 2.0,
+            width: bounds.width * 0.64 - H_PAD,
             height: PICKER_ROW_H,
         }
     }
@@ -255,6 +268,27 @@ impl SettingsPanel for AppearancePanel {
         true
     }
 
+    fn has_unsaved_changes(&self) -> bool {
+        *self.palette.lock().unwrap() != self.saved
+    }
+
+    fn save(&mut self) -> Result<(), PanelError> {
+        let pal = self.palette.lock().unwrap();
+        pal.save(None).map_err(std::io::Error::other)?;
+        self.saved = pal.clone();
+        Ok(())
+    }
+
+    fn reload(&mut self) -> Result<(), PanelError> {
+        self.saved = self.palette.lock().unwrap().clone();
+        self.sync_widgets_from_palette();
+        self.preset_dropdown.selected = Palette::builtin_presets()
+            .iter()
+            .position(|(_, p)| p.colors == self.saved.colors)
+            .unwrap_or(self.preset_dropdown.options.len() - 1);
+        Ok(())
+    }
+
     fn fields(&self) -> Vec<PanelField> {
         let pal = self.palette.lock().unwrap();
 
@@ -275,49 +309,19 @@ impl SettingsPanel for AppearancePanel {
             }
         };
 
-        vec![
-            pf(
-                "colors.background",
-                "Background",
-                "Primary background color.",
-                FieldType::Color,
-                pal.colors.background.clone(),
-            ),
-            pf(
-                "colors.foreground",
-                "Foreground",
-                "Primary text color.",
-                FieldType::Color,
-                pal.colors.foreground.clone(),
-            ),
-            pf(
-                "colors.accent",
-                "Accent",
-                "Accent / highlight color.",
-                FieldType::Color,
-                pal.colors.accent.clone(),
-            ),
-            pf(
-                "colors.urgent",
-                "Urgent",
-                "Color for urgent / error states.",
-                FieldType::Color,
-                pal.colors.urgent.clone(),
-            ),
-            pf(
-                "colors.surface",
-                "Surface",
-                "Surface / card background color.",
-                FieldType::Color,
-                pal.colors.surface.clone(),
-            ),
-            pf(
-                "colors.overlay",
-                "Overlay",
-                "Overlay / muted text color.",
-                FieldType::Color,
-                pal.colors.overlay.clone(),
-            ),
+        let mut fields: Vec<_> = COLOR_FIELDS
+            .iter()
+            .map(|(key, label)| {
+                pf(
+                    key,
+                    label,
+                    label,
+                    FieldType::Color,
+                    color_hex_from_palette(&pal, key),
+                )
+            })
+            .collect();
+        fields.extend([
             pf(
                 "fonts.family",
                 "Font Family",
@@ -362,7 +366,8 @@ impl SettingsPanel for AppearancePanel {
                 },
                 pal.style.opacity.to_string(),
             ),
-        ]
+        ]);
+        fields
     }
 
     fn set_value(&mut self, key: &str, value: &str) -> Result<String, PanelError> {
@@ -398,6 +403,56 @@ impl SettingsPanel for AppearancePanel {
                 pal.colors.overlay = value.to_string();
                 Ok(old)
             }
+            "colors.emphasis" => Ok(pal
+                .colors
+                .emphasis
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.accent.clone())),
+            "colors.muted" => Ok(pal
+                .colors
+                .muted
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.overlay.clone())),
+            "colors.selection" => Ok(pal
+                .colors
+                .selection
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.surface.clone())),
+            "colors.panel_background" => Ok(pal
+                .colors
+                .panel_background
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.background.clone())),
+            "colors.panel_foreground" => Ok(pal
+                .colors
+                .panel_foreground
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.foreground.clone())),
+            "colors.panel_accent" => Ok(pal
+                .colors
+                .panel_accent
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.accent.clone())),
+            "colors.panel_separator" => Ok(pal
+                .colors
+                .panel_separator
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.overlay.clone())),
+            "colors.panel_active" => Ok(pal
+                .colors
+                .panel_active
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.accent.clone())),
+            "colors.panel_inactive" => Ok(pal
+                .colors
+                .panel_inactive
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.surface.clone())),
+            "colors.panel_active_text" => Ok(pal
+                .colors
+                .panel_active_text
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.foreground.clone())),
             "fonts.family" => {
                 let old = pal.fonts.family.clone();
                 pal.fonts.family = value.to_string();
@@ -466,6 +521,16 @@ impl SettingsPanel for AppearancePanel {
 
         // ── Pass 1: base layer ───────────────────────────────────────────────
 
+        if let Some(idx) = self.palette_focus {
+            let focus_y = if idx == 0 {
+                layout.preset_drop_y
+            } else {
+                layout.color_pick_y[idx - 1]
+            };
+            if visible(focus_y, 32.) {
+                fill_rounded_rect(pixmap, bounds.x + 4., sy(focus_y), 3., 32., 1.5, fg);
+            }
+        }
         if visible(layout.palette_section_y, SECTION_H) {
             paint_section(
                 pixmap,
@@ -473,21 +538,44 @@ impl SettingsPanel for AppearancePanel {
                 bounds.x,
                 sy(layout.palette_section_y),
                 bounds.width,
-                "Palette",
+                "Shared palette",
                 font_size,
                 fg,
                 overlay,
             );
         }
 
+        let strip_w = (bounds.width - H_PAD * 2.0) / COLOR_FIELDS.len() as f32;
+        for (i, (key, _)) in COLOR_FIELDS.iter().enumerate() {
+            if let Ok(color) = Color::from_hex(&color_hex_from_palette(ctx.palette, key)) {
+                fill_rounded_rect(
+                    pixmap,
+                    bounds.x + H_PAD + strip_w * i as f32 - 1.,
+                    sy(SECTION_H + 5.),
+                    strip_w,
+                    17.,
+                    4.,
+                    overlay,
+                );
+                fill_rounded_rect(
+                    pixmap,
+                    bounds.x + H_PAD + strip_w * i as f32,
+                    sy(SECTION_H + 6.0),
+                    strip_w - 2.0,
+                    15.0,
+                    3.0,
+                    color,
+                );
+            }
+        }
         if visible(layout.preset_label_y, LABEL_H) {
             ctx.text.draw_text(
                 pixmap,
-                "Theme Preset",
+                "Preset · HyprCube, HyprDeck & HyprSaver",
                 bounds.x + H_PAD,
                 sy(layout.preset_label_y),
                 font_size,
-                overlay,
+                fg,
                 bounds.width - H_PAD * 2.0,
             );
         }
@@ -500,6 +588,7 @@ impl SettingsPanel for AppearancePanel {
                 height: layout.preset_drop_h,
             };
             self.preset_dropdown.paint(pixmap, wb, ctx);
+            self.preset_dropdown.paint_overlay(pixmap, wb, ctx);
         }
 
         for (i, (_, label)) in COLOR_FIELDS.iter().enumerate() {
@@ -617,7 +706,7 @@ impl SettingsPanel for AppearancePanel {
         self.scroll.paint_scrollbar(bounds, pixmap, ctx.palette);
 
         // ── Pass 2: overlay layer — expanded color pickers on top ────────────
-        for i in 0..6 {
+        for i in 0..COLOR_FIELDS.len() {
             if !self.color_pickers[i].expanded {
                 continue;
             }
@@ -630,6 +719,89 @@ impl SettingsPanel for AppearancePanel {
     }
 
     fn event(&mut self, event: &Event, bounds: Rect) -> EventResponse {
+        self.scroll.viewport_height = bounds.height;
+        self.scroll.content_height = self.compute_layout().content_height;
+        if let Event::PointerDown { .. } = event {
+            self.palette_focus = None;
+        }
+        if let Event::KeyPress { key, .. } = event {
+            let handled = EventResponse {
+                consumed: true,
+                action: None,
+            };
+            let n = COLOR_FIELDS.len() + 1;
+            if matches!(key.as_str(), "Tab" | "BackTab") {
+                let idx = if key == "Tab" {
+                    self.palette_focus.map_or(0, |i| (i + 1) % n)
+                } else {
+                    self.palette_focus.map_or(n - 1, |i| (i + n - 1) % n)
+                };
+                self.palette_focus = Some(idx);
+                self.font_family.focused = false;
+                self.mono_family.focused = false;
+                self.preset_dropdown.open = false;
+                for picker in &mut self.color_pickers {
+                    picker.dismiss_overlay();
+                }
+                let layout = self.compute_layout();
+                let y = if idx == 0 {
+                    layout.preset_drop_y
+                } else {
+                    layout.color_pick_y[idx - 1]
+                };
+                let offset = self.scroll.scroll_offset;
+                self.scroll.scroll_by(if y < offset {
+                    y - offset
+                } else {
+                    (y + 32. - offset - bounds.height).max(0.)
+                });
+                return handled;
+            }
+            if key == "Escape"
+                && (self.preset_dropdown.open || self.color_pickers.iter().any(|p| p.expanded))
+            {
+                self.preset_dropdown.open = false;
+                for picker in &mut self.color_pickers {
+                    picker.dismiss_overlay();
+                }
+                return handled;
+            }
+            match self.palette_focus {
+                Some(0) if matches!(key.as_str(), "Down" | "Up") => {
+                    let count = self.preset_dropdown.options.len() - 1;
+                    let old = self.preset_dropdown.selected;
+                    let next = if key == "Down" {
+                        (old.min(count - 1) + 1) % count
+                    } else {
+                        (old + count - 1) % count
+                    };
+                    self.apply_preset(next);
+                    self.preset_dropdown.selected = next;
+                    return handled;
+                }
+                Some(0) if matches!(key.as_str(), "Return" | "Space") => {
+                    self.preset_dropdown.open = !self.preset_dropdown.open;
+                    return handled;
+                }
+                Some(idx)
+                    if idx > 0
+                        && !self.color_pickers[idx - 1].expanded
+                        && matches!(key.as_str(), "Return" | "Space") =>
+                {
+                    self.color_pickers[idx - 1].focus_hex();
+                    let layout = self.compute_layout();
+                    self.scroll.content_height = layout.content_height;
+                    self.scroll.scroll_by(
+                        (layout.color_pick_y[idx - 1] + layout.color_pick_h[idx - 1]
+                            - bounds.height
+                            - self.scroll.scroll_offset)
+                            .max(0.),
+                    );
+                    return handled;
+                }
+                _ => {}
+            }
+        }
         // ── Scroll ──────────────────────────────────────────────────────────
         if let Event::Scroll { dy, .. } = event {
             self.scroll.scroll_by(*dy * 30.0);
@@ -709,9 +881,9 @@ impl SettingsPanel for AppearancePanel {
                 for (i, _) in COLOR_FIELDS.iter().enumerate() {
                     if self.color_pickers[i].expanded {
                         let full_wb = Rect {
-                            x: bounds.x + H_PAD,
+                            x: bounds.x + bounds.width * 0.36,
                             y: sy(layout.color_pick_y[i]),
-                            width: bounds.width - H_PAD * 2.0,
+                            width: bounds.width * 0.64 - H_PAD,
                             height: layout.color_pick_h[i],
                         };
                         if !full_wb.contains(*x, *y) {
@@ -723,11 +895,11 @@ impl SettingsPanel for AppearancePanel {
                 let resp = self.route_pointer_event(event, &bounds, &layout, sy);
                 // Record which picker started a drag (if any consumed the event).
                 if resp.consumed && self.dragging_picker.is_none() {
-                    for i in 0..6 {
+                    for i in 0..COLOR_FIELDS.len() {
                         let full_wb = Rect {
-                            x: bounds.x + H_PAD,
+                            x: bounds.x + bounds.width * 0.36,
                             y: sy(layout.color_pick_y[i]),
-                            width: bounds.width - H_PAD * 2.0,
+                            width: bounds.width * 0.64 - H_PAD,
                             height: layout.color_pick_h[i],
                         };
                         if full_wb.contains(*x, *y) {
@@ -843,6 +1015,10 @@ impl AppearancePanel {
                     self.apply_preset(idx);
                     self.preset_dropdown.selected = idx;
                 }
+                return EventResponse {
+                    consumed: true,
+                    action: None,
+                };
             }
             return resp;
         }
@@ -850,9 +1026,9 @@ impl AppearancePanel {
         // ── Color pickers ───────────────────────────────────────────────────
         for (i, (key, _)) in COLOR_FIELDS.iter().enumerate() {
             let full_wb = Rect {
-                x: bounds.x + H_PAD,
+                x: bounds.x + bounds.width * 0.36,
                 y: sy(layout.color_pick_y[i]),
-                width: bounds.width - H_PAD * 2.0,
+                width: bounds.width * 0.64 - H_PAD,
                 height: layout.color_pick_h[i],
             };
             if full_wb.contains(x, y) {
@@ -865,7 +1041,7 @@ impl AppearancePanel {
                 }
                 // When a picker expands, close all others.
                 if self.color_pickers[i].expanded {
-                    for j in 0..6 {
+                    for j in 0..COLOR_FIELDS.len() {
                         if j != i {
                             self.color_pickers[j].dismiss_overlay();
                         }
@@ -1009,6 +1185,66 @@ fn color_hex_from_palette(pal: &Palette, key: &str) -> String {
         "colors.urgent" => pal.colors.urgent.clone(),
         "colors.surface" => pal.colors.surface.clone(),
         "colors.overlay" => pal.colors.overlay.clone(),
+        "colors.emphasis" => pal
+            .colors
+            .emphasis
+            .as_ref()
+            .unwrap_or(&pal.colors.accent)
+            .clone(),
+        "colors.muted" => pal
+            .colors
+            .muted
+            .as_ref()
+            .unwrap_or(&pal.colors.overlay)
+            .clone(),
+        "colors.selection" => pal
+            .colors
+            .selection
+            .as_ref()
+            .unwrap_or(&pal.colors.surface)
+            .clone(),
+        "colors.panel_background" => pal
+            .colors
+            .panel_background
+            .as_ref()
+            .unwrap_or(&pal.colors.background)
+            .clone(),
+        "colors.panel_foreground" => pal
+            .colors
+            .panel_foreground
+            .as_ref()
+            .unwrap_or(&pal.colors.foreground)
+            .clone(),
+        "colors.panel_accent" => pal
+            .colors
+            .panel_accent
+            .as_ref()
+            .unwrap_or(&pal.colors.accent)
+            .clone(),
+        "colors.panel_separator" => pal
+            .colors
+            .panel_separator
+            .as_ref()
+            .unwrap_or(&pal.colors.overlay)
+            .clone(),
+        "colors.panel_active" => pal
+            .colors
+            .panel_active
+            .as_ref()
+            .unwrap_or(&pal.colors.accent)
+            .clone(),
+        "colors.panel_inactive" => pal
+            .colors
+            .panel_inactive
+            .as_ref()
+            .unwrap_or(&pal.colors.surface)
+            .clone(),
+        "colors.panel_active_text" => pal
+            .colors
+            .panel_active_text
+            .as_ref()
+            .unwrap_or(&pal.colors.foreground)
+            .clone(),
         _ => "#000000".into(),
     }
 }
@@ -1023,19 +1259,19 @@ mod tests {
     fn default_palette_fields() {
         let panel = AppearancePanel::with_arc(Arc::new(Mutex::new(Palette::default())));
         let fields = panel.fields();
-        assert_eq!(fields.len(), 11);
+        assert_eq!(fields.len(), COLOR_FIELDS.len() + 5);
         let bg = fields
             .iter()
             .find(|f| f.key == "colors.background")
             .unwrap();
-        assert_eq!(bg.current_value, "#1e1e2e");
+        assert_eq!(bg.current_value, "#0b152b");
     }
 
     #[test]
     fn set_color_value() {
         let mut panel = AppearancePanel::with_arc(Arc::new(Mutex::new(Palette::default())));
         let old = panel.set_value("colors.accent", "#ff0000").unwrap();
-        assert_eq!(old, "#89b4fa");
+        assert_eq!(old, "#6adefa");
         assert_eq!(panel.palette.lock().unwrap().colors.accent, "#ff0000");
     }
 
@@ -1055,24 +1291,39 @@ mod tests {
     }
 
     #[test]
-    fn preset_dropdown_has_seven_options() {
+    fn preset_dropdown_includes_vexa_and_custom() {
         let panel = AppearancePanel::with_arc(Arc::new(Mutex::new(Palette::default())));
-        assert_eq!(panel.preset_dropdown.options.len(), 7);
+        assert_eq!(panel.preset_dropdown.options.len(), 8);
         assert_eq!(panel.preset_dropdown.options.last().unwrap(), "Custom");
+    }
+
+    #[test]
+    fn reload_recognizes_a_custom_palette() {
+        let palette = Arc::new(Mutex::new(Palette::default()));
+        let mut panel = AppearancePanel::with_arc(Arc::clone(&palette));
+
+        palette.lock().unwrap().colors.background = "#123456".into();
+        panel.reload().unwrap();
+
+        assert_eq!(
+            panel.preset_dropdown.options[panel.preset_dropdown.selected],
+            "Custom"
+        );
+        assert!(!panel.has_unsaved_changes());
     }
 
     #[test]
     fn apply_nord_preset_changes_background() {
         let mut panel = AppearancePanel::with_arc(Arc::new(Mutex::new(Palette::default())));
-        panel.apply_preset(2);
+        panel.apply_preset(3);
         let pal = panel.palette.lock().unwrap();
         assert_eq!(pal.colors.background, "#2e3440");
     }
 
     #[test]
-    fn six_color_pickers_created() {
+    fn all_role_pickers_created() {
         let panel = AppearancePanel::with_arc(Arc::new(Mutex::new(Palette::default())));
-        assert_eq!(panel.color_pickers.len(), 6);
+        assert_eq!(panel.color_pickers.len(), COLOR_FIELDS.len());
     }
 
     #[test]

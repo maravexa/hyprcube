@@ -18,8 +18,8 @@ fallback.
 | File | Role | How it changes |
 | --- | --- | --- |
 | `$XDG_CONFIG_HOME/hypr/hyprcube.toml` | Serialized application fields for window dimensions, selected panel, palette name, and live-preview preference. | Saved when the normal application exits; deleted by `hyprcube --reset-config`. Only window dimensions and selected panel currently affect runtime behavior. |
-| `$XDG_CONFIG_HOME/hypr/hyprcube-palette.toml` | Shared HyprCube palette. | Created with defaults when startup cannot load it; overwritten by Save. |
-| `$XDG_CONFIG_HOME/hypr/hyprland.conf` | Hyprland configuration parsed by `hyprcube-hyprconf`. | Written by Save from shared in-memory config. |
+| `$XDG_CONFIG_HOME/hypr/hyprcube-palette.toml` | Shared HyprCube palette. | Read at startup. Save atomically replaces it when Appearance has edits. |
+| `$XDG_CONFIG_HOME/hypr/hyprland.conf` | Hyprland configuration parsed by `hyprcube-hyprconf`. | Written by Save when the Hyprland preview stack has edits. |
 | `$XDG_CONFIG_HOME/hypr/hyprland.conf.bak` | Fixed backup name for the previous Hyprland configuration. | Replaced from the pre-save `hyprland.conf` when that file exists. |
 | `$XDG_CONFIG_HOME/hypr/hyprdeck.toml` | Optional HyprDeck configuration. | Read and edited using HyprDeck's versioned CLI schema. Save validates a same-directory temporary file, then atomically replaces this file. |
 | `$XDG_CONFIG_HOME/hypr/hyprdeck.toml.bak` | Previous HyprDeck configuration. | Replaced from the pre-save `hyprdeck.toml` immediately before a successful replacement. |
@@ -37,10 +37,7 @@ discovery rule for monitor queries and monitor updates.
 
 ## Startup and normal edits
 
-Starting the normal application is not read-only. During registry creation, if
-the palette cannot be loaded, the application attempts to create the default
-`hyprcube-palette.toml` at the path above. On a normal exit it also attempts to
-save `hyprcube.toml`.
+At startup, an unavailable or invalid palette falls back to the built-in colors in memory. Opening the application can capture private configuration history. On exit it saves `hyprcube.toml`.
 
 For Hyprland-backed fields, a change first updates the panel's shared in-memory
 configuration. `PreviewEngine` then sends `keyword <section:key> <value>` to
@@ -66,17 +63,11 @@ action starts a separate `hyprsaver --preview --config ...` process.
 
 Selecting **Save** performs these operations:
 
-1. If `$XDG_CONFIG_HOME/hypr/hyprland.conf` exists, copy it to the fixed path
-   `$XDG_CONFIG_HOME/hypr/hyprland.conf.bak`.
-2. Write the current shared parser output to
-   `$XDG_CONFIG_HOME/hypr/hyprland.conf`.
-3. Write the current shared palette to
-   `$XDG_CONFIG_HOME/hypr/hyprcube-palette.toml`.
-4. When the main IPC client is connected, send `reload` to Hyprland and query
-   `configerrors` for feedback.
-5. Save dirty panel-local HyprDeck, HyprSaver, and Hyprpaper configuration.
-6. Capture the resulting managed files in private configuration history.
-7. Clear the normal preview undo stack.
+1. When Hyprland-backed settings are dirty, back up the existing `hyprland.conf` to `hyprland.conf.bak` and write the shared parser output.
+2. Save dirty Appearance, HyprDeck, HyprSaver and Hyprpaper settings. Appearance atomically replaces the versioned palette.
+3. Capture the managed configuration files in private history.
+4. After successful writes, reload Hyprland and check configuration errors if the preview stack has Hyprland-backed changes.
+5. Clear the preview undo stack.
 
 The shared file writes are sequential rather than transactional, so a later
 shared-file failure can leave an earlier write in place. A HyprDeck save itself

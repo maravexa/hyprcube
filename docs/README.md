@@ -5,6 +5,8 @@ root README or repository-wide contributor guide.
 
 ## Index
 
+- [Shared semantic palette](decisions/0004-shared-palette.md)
+
 - [Project README](../README.md) — product overview, build, and user-facing
   quick start.
 - [Contributor and agent guide](../AGENTS.md) — repository-wide working

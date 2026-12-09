@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 // Preset palettes embedded at compile time.
+const PRESET_VEXA: &str = include_str!("../themes/vexa.toml");
 const PRESET_MOCHA: &str = include_str!("../themes/catppuccin-mocha.toml");
 const PRESET_LATTE: &str = include_str!("../themes/catppuccin-latte.toml");
 const PRESET_NORD: &str = include_str!("../themes/nord.toml");
@@ -13,6 +14,8 @@ const PRESET_DRACULA: &str = include_str!("../themes/dracula.toml");
 
 #[derive(Debug, Error)]
 pub enum PaletteError {
+    #[error("invalid or unsupported shared palette")]
+    Invalid,
     #[error("failed to read palette file: {0}")]
     Io(#[from] std::io::Error),
     #[error("failed to parse palette TOML: {0}")]
@@ -24,7 +27,9 @@ pub enum PaletteError {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Palette {
     pub colors: PaletteColors,
+    #[serde(default = "default_fonts")]
     pub fonts: PaletteFonts,
+    #[serde(default = "default_style")]
     pub style: PaletteStyle,
 }
 
@@ -36,6 +41,26 @@ pub struct PaletteColors {
     pub urgent: String,
     pub surface: String,
     pub overlay: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emphasis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_foreground: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_active: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_inactive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_active_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,27 +76,16 @@ pub struct PaletteStyle {
     pub opacity: f64,
 }
 
+fn default_fonts() -> PaletteFonts {
+    Palette::default().fonts
+}
+fn default_style() -> PaletteStyle {
+    Palette::default().style
+}
+
 impl Default for Palette {
     fn default() -> Self {
-        Self {
-            colors: PaletteColors {
-                background: "#1e1e2e".into(),
-                foreground: "#cdd6f4".into(),
-                accent: "#89b4fa".into(),
-                urgent: "#f38ba8".into(),
-                surface: "#313244".into(),
-                overlay: "#6c7086".into(),
-            },
-            fonts: PaletteFonts {
-                family: "Inter".into(),
-                mono_family: "JetBrains Mono".into(),
-                size: 16.0,
-            },
-            style: PaletteStyle {
-                border_radius: 8.0,
-                opacity: 0.85,
-            },
-        }
+        toml::from_str(PRESET_VEXA).expect("embedded Vexa palette")
     }
 }
 
@@ -88,7 +102,48 @@ impl Palette {
             None => Self::default_path(),
         };
         let contents = std::fs::read_to_string(&path)?;
+        let doc: toml::Table = toml::from_str(&contents)?;
+        if doc
+            .get("version")
+            .is_some_and(|v| v.as_integer() != Some(1))
+        {
+            return Err(PaletteError::Invalid);
+        }
         let palette: Palette = toml::from_str(&contents)?;
+        let c = &palette.colors;
+        if [
+            &c.background,
+            &c.foreground,
+            &c.accent,
+            &c.urgent,
+            &c.surface,
+            &c.overlay,
+        ]
+        .into_iter()
+        .chain(
+            [
+                c.emphasis.as_ref(),
+                c.muted.as_ref(),
+                c.selection.as_ref(),
+                c.panel_background.as_ref(),
+                c.panel_foreground.as_ref(),
+                c.panel_accent.as_ref(),
+                c.panel_separator.as_ref(),
+                c.panel_active.as_ref(),
+                c.panel_inactive.as_ref(),
+                c.panel_active_text.as_ref(),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .any(|s| crate::color::Color::from_hex(s).is_err())
+            || !palette.fonts.size.is_finite()
+            || !(1.0..=128.0).contains(&palette.fonts.size)
+            || !palette.style.opacity.is_finite()
+            || !palette.style.border_radius.is_finite()
+        {
+            return Err(PaletteError::Invalid);
+        }
         Ok(palette)
     }
 
@@ -97,6 +152,7 @@ impl Palette {
     pub fn builtin_presets() -> Vec<(&'static str, Palette)> {
         let parse = |s: &'static str| -> Palette { toml::from_str(s).unwrap_or_default() };
         vec![
+            ("Vexa", parse(PRESET_VEXA)),
             ("Catppuccin Mocha", parse(PRESET_MOCHA)),
             ("Catppuccin Latte", parse(PRESET_LATTE)),
             ("Nord", parse(PRESET_NORD)),
@@ -115,8 +171,47 @@ impl Palette {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let contents = toml::to_string_pretty(self)?;
-        std::fs::write(&path, contents)?;
+        use std::io::Write;
+        let mut doc = match std::fs::read_to_string(&path) {
+            Ok(src) => toml::from_str::<toml::Table>(&src)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+            Err(e) => return Err(e.into()),
+        };
+        if doc
+            .get("version")
+            .is_some_and(|v| v.as_integer() != Some(1))
+        {
+            return Err(PaletteError::Invalid);
+        }
+        doc.insert("version".into(), 1.into());
+        // Switching to a six-role preset restores inherited values for optional roles.
+        if let Some(colors) = doc.get_mut("colors").and_then(toml::Value::as_table_mut) {
+            for key in [
+                "emphasis",
+                "muted",
+                "selection",
+                "panel_background",
+                "panel_foreground",
+                "panel_accent",
+                "panel_separator",
+                "panel_active",
+                "panel_inactive",
+                "panel_active_text",
+            ] {
+                colors.remove(key);
+            }
+        }
+        let encoded = toml::Table::try_from(self)?;
+        for (name, section) in encoded {
+            let entry = doc
+                .entry(name)
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            let dest = entry.as_table_mut().ok_or(PaletteError::Invalid)?;
+            dest.extend(section.as_table().unwrap().clone());
+        }
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        file.write_all(toml::to_string_pretty(&doc)?.as_bytes())?;
+        file.persist(&path).map_err(|e| e.error)?;
         Ok(())
     }
 }
@@ -124,6 +219,58 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_legacy_fixture_round_trips_and_rejects_bad_optional_roles() {
+        let fixture = include_str!("../tests/fixtures/palette-v1-legacy.toml");
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("palette.toml");
+        std::fs::write(&path, fixture).unwrap();
+        let legacy = Palette::load(Some(&path)).unwrap();
+        assert_eq!(legacy.colors.accent, "#1166cc88");
+        assert!(legacy.colors.emphasis.is_none());
+
+        Palette::default().save(Some(&path)).unwrap();
+        assert_eq!(Palette::load(Some(&path)).unwrap(), Palette::default());
+        legacy.save(Some(&path)).unwrap();
+        assert_eq!(Palette::load(Some(&path)).unwrap(), legacy);
+        let upgraded = std::fs::read_to_string(&path).unwrap();
+        assert!(upgraded.contains("preserve me"));
+        assert!(!upgraded.contains("panel_active_text"));
+        std::fs::write(&path, format!("{upgraded}\n[unknown]\nnext=true")).unwrap();
+        assert_eq!(Palette::load(Some(&path)).unwrap(), legacy);
+        std::fs::write(
+            &path,
+            PRESET_VEXA.replace("emphasis = \"#6adefa\"", "emphasis = \"invalid\""),
+        )
+        .unwrap();
+        assert!(Palette::load(Some(&path)).is_err());
+    }
+
+    #[test]
+    fn legacy_palette_upgrade_preserves_colors_and_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("palette.toml");
+        assert!(Palette::load(Some(&file)).is_err());
+        let src = PRESET_NORD.replace("[colors]", "[colors]\nselection='#ffaa00'");
+        std::fs::write(&file, &src).unwrap();
+        let pal = Palette::load(Some(&file)).unwrap();
+        pal.save(Some(&file)).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let encoded: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(encoded["version"].as_integer(), Some(1));
+        assert_eq!(encoded["colors"]["selection"].as_str(), Some("#ffaa00"));
+        assert_eq!(Palette::load(Some(&file)).unwrap(), pal);
+        for bad in [
+            src.replace("#2e3440", "☃abc"),
+            format!("version=2\n{src}"),
+            "broken=[".into(),
+        ] {
+            std::fs::write(&file, &bad).unwrap();
+            assert!(Palette::load(Some(&file)).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+        }
+    }
 
     #[test]
     fn toml_presets_parse_without_default_fallback_and_round_trip() {

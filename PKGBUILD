@@ -1,6 +1,6 @@
 # Maintainer: Mara Vexa <me@maravexa.com>
 pkgname=hyprcube
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="A Wayland-native settings application for Hyprland"
 arch=('x86_64')
@@ -41,6 +41,7 @@ build() {
 package() {
     cd "$pkgname-$pkgver"
     install -Dm755 target/release/hyprcube "$pkgdir/usr/bin/hyprcube"
+    install -Dm644 crates/hyprcube-core/themes/vexa.toml "$pkgdir/usr/share/hyprcube/palettes/vexa.toml"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

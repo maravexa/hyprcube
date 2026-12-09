@@ -79,22 +79,30 @@ impl FormLayout {
         let font_size = ctx.palette.fonts.size as f32;
         let fg = Color::from_hex(&ctx.palette.colors.foreground)
             .unwrap_or(Color::new(0.804, 0.839, 0.957, 1.0));
-        let overlay = Color::from_hex(&ctx.palette.colors.overlay)
-            .unwrap_or(Color::new(0.424, 0.439, 0.525, 1.0));
-
         let (scroll_top, scroll_bottom) = self.scroll.visible_range();
         let widget_w = bounds.width * 0.45;
         let label_max_w = bounds.width * 0.5 - 16.0;
         let desc_font_size = (font_size - 2.0).max(8.0);
 
         // Pass 1 — base layer: labels, descriptions, collapsed widget states.
-        for row in &self.rows {
+        for (idx, row) in self.rows.iter().enumerate() {
             if row.y_offset + row.height < scroll_top || row.y_offset > scroll_bottom {
                 continue;
             }
 
             let row_y = bounds.y + row.y_offset - self.scroll.scroll_offset;
 
+            if self.focused_row == Some(idx) {
+                hyprcube_core::render::fill_rounded_rect(
+                    pixmap,
+                    bounds.x + 4.,
+                    row_y + 5.,
+                    3.,
+                    30.,
+                    1.5,
+                    fg,
+                );
+            }
             let label_y = row_y + (ROW_MAIN_H - font_size * 1.3) / 2.0;
             ctx.text.draw_text(
                 pixmap,
@@ -113,8 +121,8 @@ impl FormLayout {
                     bounds.x + H_PAD,
                     row_y + ROW_MAIN_H,
                     desc_font_size,
-                    overlay,
-                    label_max_w,
+                    fg,
+                    bounds.width - 2. * H_PAD,
                 );
             }
 
@@ -156,6 +164,27 @@ impl FormLayout {
     pub fn event(&mut self, event: &Event, bounds: Rect) -> EventResponse {
         // Escape closes any open overlays.
         if let Event::KeyPress { key, .. } = event {
+            if matches!(key.as_str(), "Tab" | "BackTab") && !self.rows.is_empty() {
+                let n = self.rows.len();
+                let idx = if key == "Tab" {
+                    self.focused_row.map_or(0, |i| (i + 1) % n)
+                } else {
+                    self.focused_row.map_or(n - 1, |i| (i + n - 1) % n)
+                };
+                self.focused_row = Some(idx);
+                let row = &self.rows[idx];
+                let top = self.scroll.scroll_offset;
+                let bottom = row.y_offset + row.height;
+                if row.y_offset < top {
+                    self.scroll.scroll_by(row.y_offset - top);
+                } else if bottom > top + bounds.height {
+                    self.scroll.scroll_by(bottom - top - bounds.height);
+                }
+                return EventResponse {
+                    consumed: true,
+                    action: None,
+                };
+            }
             if key == "Escape" {
                 let mut any_open = false;
                 for row in &mut self.rows {

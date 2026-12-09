@@ -45,6 +45,7 @@ pub struct HyprpaperPanel {
     path_input: TextInput,
     fit_dropdown: Dropdown,
     apply_button: Button,
+    toggle_focus: Option<usize>,
     splash_toggle: Toggle,
     ipc_toggle: Toggle,
     dirty: bool,
@@ -101,6 +102,7 @@ impl HyprpaperPanel {
                 0,
             ),
             apply_button: Button::new("wallpaper.apply", "Apply Live"),
+            toggle_focus: None,
             splash_toggle: Toggle::new("splash", parse_bool_setting(&source, "splash", false)),
             ipc_toggle: Toggle::new("ipc", parse_bool_setting(&source, "ipc", true)),
             dirty: false,
@@ -394,7 +396,7 @@ impl SettingsPanel for HyprpaperPanel {
                 bounds.x + H_PAD,
                 bounds.y + FORM_TOP + row as f32 * ROW_H + 5.0,
                 font_size,
-                overlay,
+                foreground,
                 bounds.width * 0.35,
             );
         }
@@ -404,6 +406,10 @@ impl SettingsPanel for HyprpaperPanel {
             .paint(pixmap, self.control_rect(bounds, 1), ctx);
         self.apply_button
             .paint(pixmap, self.control_rect(bounds, 2), ctx);
+        if let Some(focus) = self.toggle_focus {
+            let r = self.control_rect(bounds, focus);
+            fill_rounded_rect(pixmap, r.x - 7., r.y, 3., r.height, 1.5, foreground);
+        }
         self.splash_toggle
             .paint(pixmap, self.control_rect(bounds, 3), ctx);
         self.ipc_toggle
@@ -438,6 +444,38 @@ impl SettingsPanel for HyprpaperPanel {
             return EventResponse::ignored();
         }
 
+        match event {
+            Event::KeyPress { key, .. } if matches!(key.as_str(), "Tab" | "BackTab") => {
+                self.path_input.focused = false;
+                self.toggle_focus = Some(match self.toggle_focus {
+                    Some(3) => 4,
+                    Some(_) => 3,
+                    None if key == "BackTab" => 4,
+                    None => 3,
+                });
+                return consumed();
+            }
+            Event::PointerDown { x, y } => {
+                self.toggle_focus =
+                    (3..=4).find(|row| self.control_rect(bounds, *row).contains(*x, *y));
+            }
+            Event::KeyPress { .. } if self.toggle_focus.is_some() => {
+                let row = self.toggle_focus.unwrap();
+                let bounds = self.control_rect(bounds, row);
+                let toggle = if row == 3 {
+                    &mut self.splash_toggle
+                } else {
+                    &mut self.ipc_toggle
+                };
+                let resp = toggle.event(event, &bounds);
+                if resp.consumed {
+                    self.dirty = true;
+                    return consumed();
+                }
+                return resp;
+            }
+            _ => {}
+        }
         let path_response = self.path_input.event(event, &self.control_rect(bounds, 0));
         if path_response.consumed {
             if let Some(index) = self.selected {
@@ -473,6 +511,9 @@ impl SettingsPanel for HyprpaperPanel {
         }
         if apply_response.consumed {
             return consumed();
+        }
+        if matches!(event, Event::KeyPress { .. }) {
+            return EventResponse::ignored();
         }
         let splash_response = self
             .splash_toggle

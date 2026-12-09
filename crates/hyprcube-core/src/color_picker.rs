@@ -69,6 +69,12 @@ impl InlineColorPicker {
         }
     }
 
+    /// Open the editor with keyboard focus on its exact color value.
+    pub fn focus_hex(&mut self) {
+        self.expanded = true;
+        self.hex_focused = true;
+    }
+
     /// Update the color from an external source (e.g. preset change).
     pub fn set_color(&mut self, color: Color) {
         self.value = color;

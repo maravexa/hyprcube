@@ -18,6 +18,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  docs-links:
+    name: Documentation links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lycheeverse/lychee-action@v2.9.0
+        with:
+          args: >-
+            --offline
+            --include-fragments
+            --root-dir "${{ github.workspace }}"
+            README.md docs/decisions/0004-shared-palette.md docs/visual-conventions.md
+          fail: true
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -33,13 +33,9 @@ impl PanelRegistry {
             tracing::warn!("failed to load hyprland.conf: {e}");
             HyprlandConfig { items: Vec::new() }
         });
-        let palette = Palette::load(None).unwrap_or_else(|_| {
-            tracing::info!("no palette found, saving defaults");
-            let p = Palette::default();
-            if let Err(e) = p.save(None) {
-                tracing::warn!("failed to save default palette: {e}");
-            }
-            p
+        let palette = Palette::load(None).unwrap_or_else(|error| {
+            tracing::info!("using built-in palette: {error}");
+            Palette::default()
         });
         let shared = SharedConfigs::new(hyprland, palette);
         let (history, history_error) = match HistoryStore::open_default() {
@@ -134,12 +130,13 @@ impl PanelRegistry {
     ///
     /// A panel save is allowed to reject its own configuration. Callers must
     /// treat any error as a failed save and retain their undo state.
-    pub fn save_all(&mut self) -> Result<Vec<String>, hyprcube_panels::PanelError> {
-        self.shared.save_hyprland()?;
-        self.shared
-            .save_palette()
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-
+    pub fn save_all(
+        &mut self,
+        hyprland_dirty: bool,
+    ) -> Result<Vec<String>, hyprcube_panels::PanelError> {
+        if hyprland_dirty {
+            self.shared.save_hyprland()?;
+        }
         let mut notices = Vec::new();
         for panel in &mut self.panels {
             if !panel.has_unsaved_changes() {

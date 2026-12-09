@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use hyprcube_core::palette::{Palette, PaletteError};
+use hyprcube_core::palette::Palette;
 use hyprcube_hyprconf::HyprlandConfig;
 
 /// Configs shared across multiple panels that edit the same files.
@@ -53,11 +53,6 @@ impl SharedConfigs {
         std::fs::write(&path, content)
     }
 
-    /// Write `palette.toml` to disk.
-    pub fn save_palette(&self) -> Result<(), PaletteError> {
-        self.palette.lock().unwrap().save(None)
-    }
-
     /// Reload `hyprland.conf` from disk into the shared config, discarding
     /// any unsaved in-memory mutations.
     pub fn reload_hyprland(&self) -> io::Result<()> {
@@ -69,7 +64,7 @@ impl SharedConfigs {
 
     /// Reload `palette.toml` from disk, discarding unsaved mutations.
     pub fn reload_palette(&self) -> io::Result<()> {
-        let pal = Palette::load(None).map_err(|e| io::Error::other(e.to_string()))?;
+        let pal = Palette::load(None).unwrap_or_default();
         *self.palette.lock().unwrap() = pal;
         Ok(())
     }

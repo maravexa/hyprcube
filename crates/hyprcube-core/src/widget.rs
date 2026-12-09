@@ -241,10 +241,6 @@ impl Widget for Button {
             &ctx.palette.colors.accent,
             Color::new(0.537, 0.706, 0.98, 1.0),
         );
-        let foreground = parse_color(
-            &ctx.palette.colors.foreground,
-            Color::new(0.804, 0.839, 0.957, 1.0),
-        );
         let color = if self.pressed {
             Color::new(accent.r * 0.8, accent.g * 0.8, accent.b * 0.8, accent.a)
         } else {
@@ -266,7 +262,7 @@ impl Widget for Button {
             bounds.x + 10.0,
             bounds.y + (bounds.height - font_size * 1.3) / 2.0,
             font_size,
-            foreground,
+            color.contrasting_ink(),
             bounds.width - 20.0,
         );
     }
@@ -323,6 +319,24 @@ impl Widget for Toggle {
     }
 
     fn paint(&self, pixmap: &mut PixmapMut<'_>, bounds: Rect, ctx: &mut RenderContext<'_>) {
+        let label = if self.value { "On" } else { "Off" };
+        let font = ctx.palette.fonts.size as f32;
+        let ink = parse_color(&ctx.palette.colors.foreground, Color::new(1., 1., 1., 1.));
+        ctx.text.draw_text(
+            pixmap,
+            label,
+            bounds.x + 54.,
+            bounds.y + (bounds.height - font * 1.3) * 0.5,
+            font,
+            ink,
+            (bounds.width - 54.).max(0.),
+        );
+        let bounds = Rect {
+            x: bounds.x,
+            y: bounds.y + (bounds.height - 24.) * 0.5,
+            width: bounds.width.min(44.),
+            height: 24.,
+        };
         let track_color = if self.value {
             parse_color(
                 &ctx.palette.colors.accent,
@@ -372,17 +386,20 @@ impl Widget for Toggle {
     }
 
     fn event(&mut self, event: &Event, bounds: &Rect) -> EventResponse {
-        if let Event::PointerUp { x, y } = event {
-            if bounds.contains(*x, *y) {
-                self.value = !self.value;
-                return EventResponse {
-                    consumed: true,
-                    action: Some(WidgetAction::ValueChanged {
-                        key: self.key.clone(),
-                        value: self.value.to_string(),
-                    }),
-                };
-            }
+        let activate = match event {
+            Event::PointerUp { x, y } => bounds.contains(*x, *y) && *x <= bounds.x + 96.0,
+            Event::KeyPress { key, .. } => matches!(key.as_str(), "Return" | "Space"),
+            _ => false,
+        };
+        if activate {
+            self.value = !self.value;
+            return EventResponse {
+                consumed: true,
+                action: Some(WidgetAction::ValueChanged {
+                    key: self.key.clone(),
+                    value: self.value.to_string(),
+                }),
+            };
         }
         EventResponse::ignored()
     }

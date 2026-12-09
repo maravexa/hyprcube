@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
+Coordinated HyprSuite release with [HyprDeck 0.2.0](https://github.com/maravexa/hyprdeck/releases/tag/v0.2.0), [HyprSaver 0.4.9](https://github.com/maravexa/hyprsaver/releases/tag/v0.4.9).
+
+### Added
+
+- Vexa appearance preset with a documented palette format for companion apps,
+  including app and panel colors. The preset is included in release packages.
+- A system-summary layout with OS artwork and expanded hardware details,
+  including the graphics device when it can be identified.
+
+### Changed
+
+- More legible settings navigation, appearance previews, and installed-project
+  indicators. Appearance derives shared colors from one saved palette.
+
 ### Release infrastructure
 
 - The Release workflow can be manually dispatched for an existing signed tag

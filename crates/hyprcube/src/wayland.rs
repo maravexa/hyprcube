@@ -85,6 +85,7 @@ pub struct HyprCubeApp {
     // Window dimensions
     width: u32,
     height: u32,
+    ctrl_down: bool,
     needs_redraw: bool,
     first_configure: bool,
     exit: bool,
@@ -123,6 +124,10 @@ fn keysym_name(raw: u32) -> String {
         0xff57 => "End".into(),
         0xff0d | 0xff8d => "Return".into(),
         0xff1b => "Escape".into(),
+        0xfe20 => "BackTab".into(),
+        0x20 => "Space".into(),
+        0xff55 => "PageUp".into(),
+        0xff56 => "PageDown".into(),
         0xff09 => "Tab".into(),
         other => format!("{other:#010x}"),
     }
@@ -150,7 +155,7 @@ impl HyprCubeApp {
         self.needs_redraw = true;
     }
 
-    fn dispatch_content_event(&mut self, event: WidgetEvent) {
+    fn dispatch_content_event(&mut self, event: WidgetEvent) -> bool {
         if self.form.is_none()
             && self.registry.active_panel().requires_clean_state()
             && self.is_dirty()
@@ -158,7 +163,7 @@ impl HyprCubeApp {
             self.config_errors =
                 Some("Save or revert pending edits before using configuration history.".into());
             self.needs_redraw = true;
-            return;
+            return false;
         }
 
         let bounds = self.content_bounds();
@@ -184,6 +189,7 @@ impl HyprCubeApp {
             self.apply_value_change(key, value, section);
         }
         self.handle_external_config_change();
+        response.consumed
     }
 
     fn handle_external_config_change(&mut self) {
@@ -404,18 +410,14 @@ impl HyprCubeApp {
         pixmap.fill(bg.to_skia());
 
         let panels = registry.available_panels();
-        let titles: Vec<&str> = panels.iter().map(|(_, t, _)| *t).collect();
-        let active_title = registry.active_panel().title();
-        let active_visual = titles.iter().position(|t| *t == active_title).unwrap_or(0);
-
         let font_size = (palette.fonts.size as f32).clamp(8.0, 32.0);
 
         let mut pm = pixmap.as_mut();
         sidebar::paint(
             &mut pm,
             text_renderer,
-            &titles,
-            active_visual,
+            &panels,
+            registry.active_index(),
             hover_panel,
             surface_c,
             accent_c,
@@ -434,6 +436,8 @@ impl HyprCubeApp {
 
         // Error banner (top of content area).
         let error_offset = if let Some(errors) = config_errors {
+            let saved = errors.starts_with("Saved");
+            let banner_color = if saved { surface_c } else { urgent_c };
             let banner = Rect {
                 x: content_x,
                 y: PADDING,
@@ -447,10 +451,14 @@ impl HyprCubeApp {
                 banner.width,
                 banner.height,
                 4.0,
-                urgent_c,
+                banner_color,
             );
             let text_y = banner.y + (ERROR_BANNER_H - font_size * 1.2) / 2.0;
-            let err_msg = format!("⚠ {errors}");
+            let err_msg = if saved {
+                format!("✓ {errors}")
+            } else {
+                format!("⚠ {errors}")
+            };
             // Use a reborrow so text_renderer stays available after this block.
             text_renderer.draw_text(
                 &mut pm,
@@ -458,7 +466,11 @@ impl HyprCubeApp {
                 banner.x + 8.0,
                 text_y,
                 font_size - 2.0,
-                Color::new(1.0, 1.0, 1.0, 1.0),
+                if saved {
+                    fg
+                } else {
+                    banner_color.contrasting_ink()
+                },
                 banner.width - 16.0,
             );
             ERROR_BANNER_H
@@ -522,7 +534,7 @@ impl HyprCubeApp {
                 save_text_x,
                 btn_text_y,
                 font_size,
-                Color::new(1.0, 1.0, 1.0, 1.0),
+                accent_c.contrasting_ink(),
                 BTN_W,
             );
 
@@ -555,7 +567,8 @@ impl HyprCubeApp {
     // -----------------------------------------------------------------------
 
     fn handle_save(&mut self) {
-        let notices = match self.registry.save_all() {
+        let hyprland_dirty = self.preview.is_dirty();
+        let notices = match self.registry.save_all(hyprland_dirty) {
             Ok(notices) => notices,
             Err(error) => {
                 let message = format!("Save failed: {error}");
@@ -567,19 +580,21 @@ impl HyprCubeApp {
         };
 
         // Only successful writes may reload Hyprland or commit undo state.
-        match self.preview.reload_hyprland() {
-            Ok(()) => {
-                self.config_errors = self.preview.check_config_errors();
-                if let Some(ref err) = self.config_errors {
-                    tracing::warn!("config errors after save: {err}");
+        self.config_errors = None;
+        if hyprland_dirty {
+            match self.preview.reload_hyprland() {
+                Ok(()) => {
+                    self.config_errors = self.preview.check_config_errors();
+                    if let Some(ref err) = self.config_errors {
+                        tracing::warn!("config errors after save: {err}");
+                    }
+                }
+                Err(_) => {
+                    // Not running under Hyprland — skip error check.
+                    self.config_errors = None;
                 }
             }
-            Err(_) => {
-                // Not running under Hyprland — skip error check.
-                self.config_errors = None;
-            }
         }
-
         self.preview.commit();
         self.palette = self.registry.current_palette();
         let message = if notices.is_empty() {
@@ -764,6 +779,15 @@ impl PointerHandler for HyprCubeApp {
                     self.pointer_x = event.position.0;
                     self.pointer_y = event.position.1;
 
+                    if self.registry.active_panel().title() == "About"
+                        && (self.pointer_x < sidebar::SIDEBAR_WIDTH as f64
+                            || matches!(event.kind, PointerEventKind::Enter { .. }))
+                    {
+                        self.dispatch_content_event(WidgetEvent::PointerMove {
+                            x: self.pointer_x as f32,
+                            y: self.pointer_y as f32,
+                        });
+                    }
                     if self.pointer_x < sidebar::SIDEBAR_WIDTH as f64 {
                         let panel_count = self.registry.available_panels().len();
                         let new_hover = sidebar::hit_test(self.pointer_y as f32, panel_count);
@@ -781,6 +805,15 @@ impl PointerHandler for HyprCubeApp {
                     self.pointer_x = event.position.0;
                     self.pointer_y = event.position.1;
 
+                    if self.registry.active_panel().title() == "About"
+                        && (self.pointer_x < sidebar::SIDEBAR_WIDTH as f64
+                            || matches!(event.kind, PointerEventKind::Enter { .. }))
+                    {
+                        self.dispatch_content_event(WidgetEvent::PointerMove {
+                            x: self.pointer_x as f32,
+                            y: self.pointer_y as f32,
+                        });
+                    }
                     if self.pointer_x < sidebar::SIDEBAR_WIDTH as f64 {
                         let panel_count = self.registry.available_panels().len();
                         let new_hover = sidebar::hit_test(self.pointer_y as f32, panel_count);
@@ -851,6 +884,9 @@ impl PointerHandler for HyprCubeApp {
                 }
 
                 PointerEventKind::Leave { .. } => {
+                    if self.registry.active_panel().title() == "About" {
+                        self.dispatch_content_event(WidgetEvent::PointerMove { x: -1., y: -1. });
+                    }
                     if self.hover_panel.is_some() {
                         self.hover_panel = None;
                         self.needs_redraw = true;
@@ -896,18 +932,32 @@ impl KeyboardHandler for HyprCubeApp {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if event.keysym.raw() == 0xff1b {
-            self.exit = true;
+        // F6 cycles the sidebar without taking focus from a text editor on Tab.
+        if event.keysym.raw() == 0xffc3 {
+            let idx = (self.registry.active_index() + 1) % self.registry.len();
+            self.registry.set_active(idx);
+            self.config.last_panel = idx;
+            self.form = None;
+            self.needs_redraw = true;
+            self.draw(qh);
             return;
         }
-
+        if self.ctrl_down && event.keysym.raw() == u32::from(b's') && self.is_dirty() {
+            self.handle_save();
+            self.draw(qh);
+            return;
+        }
         let key_name = keysym_name(event.keysym.raw());
         let utf8 = event.utf8.clone();
 
-        self.dispatch_content_event(WidgetEvent::KeyPress {
+        let handled = self.dispatch_content_event(WidgetEvent::KeyPress {
             key: key_name,
             utf8,
         });
+        if !handled && event.keysym.raw() == 0xff1b {
+            self.exit = true;
+            return;
+        }
 
         if self.needs_redraw {
             self.draw(qh);
@@ -941,10 +991,11 @@ impl KeyboardHandler for HyprCubeApp {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _modifiers: Modifiers,
+        modifiers: Modifiers,
         _raw_modifiers: smithay_client_toolkit::seat::keyboard::RawModifiers,
         _layout: u32,
     ) {
+        self.ctrl_down = modifiers.ctrl;
     }
 }
 
@@ -1037,6 +1088,7 @@ pub fn run(
         text_renderer: TextRenderer::new(),
         width,
         height,
+        ctrl_down: false,
         needs_redraw: true,
         first_configure: true,
         exit: false,

@@ -2,6 +2,8 @@ use hyprcube_core::color::Color;
 use hyprcube_core::layout::Rect;
 use hyprcube_core::render::fill_rounded_rect;
 use hyprcube_core::widget::{Constraints, Event, EventResponse, Size};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
 
 use crate::{form, PanelError, PanelField, SettingsPanel};
 
@@ -9,12 +11,6 @@ use crate::{form, PanelError, PanelField, SettingsPanel};
 
 const H_PAD: f32 = 24.0;
 const V_PAD: f32 = 24.0;
-const ROW_H: f32 = 26.0;
-const ROW_GAP: f32 = 6.0;
-const SECTION_GAP: f32 = 16.0;
-/// Fixed width of the left (label) column inside the info card.
-const LABEL_W: f32 = 140.0;
-
 // ── AppStatus ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,7 +74,8 @@ pub struct SystemInfo {
     pub cpu: String,
     pub memory_used: String,
     pub memory_total: String,
-    pub gpu: String,
+    pub adapters: Vec<Adapter>,
+    pub os: String,
     pub session_type: String,
 }
 
@@ -95,7 +92,8 @@ impl SystemInfo {
             cpu: cpu_model(),
             memory_used,
             memory_total,
-            gpu: gpu_info(),
+            adapters: adapters(),
+            os: os_field("PRETTY_NAME").unwrap_or_else(|| "Linux".into()),
             session_type: session_type(),
         }
     }
@@ -188,40 +186,163 @@ fn memory_info() -> (String, String) {
         if total_kb > 0 {
             let used_gb = (total_kb.saturating_sub(avail_kb)) as f64 / 1_048_576.0;
             let total_gb = total_kb as f64 / 1_048_576.0;
-            return (format!("{:.1} GB", used_gb), format!("{:.1} GB", total_gb));
+            return (
+                format!("{:.1} GiB", used_gb),
+                format!("{:.1} GiB", total_gb),
+            );
         }
     }
     ("unknown".to_string(), "unknown".to_string())
 }
 
-fn gpu_info() -> String {
-    // Try sysfs first: /sys/class/drm/card*/device/uevent
-    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
-        let mut names: Vec<String> = entries
-            .flatten()
-            .filter_map(|e| {
-                let p = e.path();
-                let name = p.file_name()?.to_string_lossy().into_owned();
-                // card0, card1, … (no dash → top-level card node)
-                if !name.starts_with("card") || name.contains('-') {
-                    return None;
-                }
-                // Try device name from uevent
-                let uevent = std::fs::read_to_string(p.join("device/uevent")).ok()?;
-                for line in uevent.lines() {
-                    if let Some(val) = line.strip_prefix("DRIVER=") {
-                        return Some(val.to_string());
-                    }
-                }
-                None
-            })
-            .collect();
-        names.dedup();
-        if !names.is_empty() {
-            return names.join(", ");
+#[derive(Debug)]
+pub struct Adapter {
+    pub model: String,
+    pub driver: Option<String>,
+    pub vram: Option<u64>,
+}
+
+fn read_trim(path: impl AsRef<Path>) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value = text.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn amd_model(database: &str, device: &str, revision: &str) -> Option<String> {
+    database.lines().find_map(|line| {
+        let mut fields = line.splitn(3, ',').map(str::trim);
+        let id = fields.next()?;
+        let rev = fields.next()?;
+        let name = fields.next()?;
+        (id.eq_ignore_ascii_case(device) && rev.eq_ignore_ascii_case(revision)).then(|| name.into())
+    })
+}
+
+fn pci_model(database: &str, vendor: &str, device: &str) -> Option<String> {
+    let mut in_vendor = false;
+    for line in database.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with('\t') {
+            in_vendor = line.split_whitespace().next() == Some(vendor);
+        } else if in_vendor && !line.starts_with("\t\t") {
+            let (id, name) = line.trim().split_once(char::is_whitespace)?;
+            if id == device {
+                return Some(name.trim().into());
+            }
         }
     }
-    "unknown".to_string()
+    None
+}
+
+fn adapters() -> Vec<Adapter> {
+    let mut cards = std::fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("card")
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+            })
+        })
+        .map(|e| e.path().join("device"))
+        .collect::<Vec<_>>();
+    cards.sort();
+    let amd = std::fs::read_to_string("/usr/share/libdrm/amdgpu.ids").unwrap_or_default();
+    let pci = std::fs::read_to_string("/usr/share/hwdata/pci.ids")
+        .or_else(|_| std::fs::read_to_string("/usr/share/misc/pci.ids"))
+        .unwrap_or_default();
+    cards
+        .into_iter()
+        .filter(|p| p.exists())
+        .map(|p| {
+            let id = |key| {
+                read_trim(p.join(key))
+                    .unwrap_or_default()
+                    .trim_start_matches("0x")
+                    .to_owned()
+            };
+            let vendor = id("vendor");
+            let device = id("device");
+            let model = read_trim(p.join("product_name"))
+                .or_else(|| {
+                    (vendor == "1002")
+                        .then(|| amd_model(&amd, &device, &id("revision")))
+                        .flatten()
+                })
+                .or_else(|| pci_model(&pci, &vendor, &device))
+                .unwrap_or_else(|| {
+                    if vendor.is_empty() || device.is_empty() {
+                        "Unknown adapter".into()
+                    } else {
+                        format!("PCI {vendor}:{device}")
+                    }
+                });
+            let driver = std::fs::read_link(p.join("driver"))
+                .ok()
+                .and_then(|p| p.file_name()?.to_str().map(str::to_owned));
+            let vram = read_trim(p.join("mem_info_vram_total"))
+                .and_then(|s| s.parse().ok())
+                .filter(|n| *n > 0);
+            Adapter {
+                model,
+                driver,
+                vram,
+            }
+        })
+        .collect()
+}
+
+fn os_field(key: &str) -> Option<String> {
+    let data = std::fs::read_to_string("/etc/os-release")
+        .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+        .ok()?;
+    data.lines()
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.trim_matches(['"', '\'']).to_owned())
+}
+
+const LOGO_SIZE: u32 = 156;
+const GENERIC_LOGO: &str = include_str!("../assets/system.svg");
+
+fn distro_logo(hint: Option<String>, id: Option<String>) -> tiny_skia::Pixmap {
+    let candidates = hint
+        .into_iter()
+        .chain(id.into_iter().flat_map(|id| [format!("{id}-logo"), id]));
+    let options = resvg::usvg::Options::default();
+    let roots = [
+        "/usr/share/pixmaps",
+        "/usr/share/icons/hicolor/scalable/apps",
+        "/usr/share/icons/hicolor/scalable/places",
+        "/usr/share/icons/breeze/places/64",
+    ];
+    let tree = candidates
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        .find_map(|name| {
+            roots.iter().find_map(|dir| {
+                let bytes = std::fs::read(PathBuf::from(dir).join(format!("{name}.svg"))).ok()?;
+                resvg::usvg::Tree::from_data(&bytes, &options).ok()
+            })
+        })
+        .unwrap_or_else(|| {
+            resvg::usvg::Tree::from_str(GENERIC_LOGO, &options).expect("embedded system icon")
+        });
+    let mut image = tiny_skia::Pixmap::new(LOGO_SIZE, LOGO_SIZE).unwrap();
+    let scale = LOGO_SIZE as f32 / tree.size().width().max(tree.size().height());
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut image.as_mut(),
+    );
+    image
 }
 
 fn session_type() -> String {
@@ -236,10 +357,16 @@ fn session_type() -> String {
     "unknown".to_string()
 }
 
-/// Check whether a sibling app config file exists.
-fn ecosystem_status(config_filename: &str) -> AppStatus {
-    let config_path = hyprcube_core::hypr_config_dir().join(config_filename);
-    if config_path.is_file() {
+/// Check for an executable on the session PATH.
+fn ecosystem_status(command: &str) -> AppStatus {
+    use std::os::unix::fs::PermissionsExt;
+    let installed = std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|d| {
+            std::fs::metadata(d.join(command))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+    });
+    if installed {
         AppStatus::Installed
     } else {
         AppStatus::NotFound
@@ -254,6 +381,10 @@ fn parse_hex(hex: &str) -> Color {
 
 pub struct AboutPanel {
     info: SystemInfo,
+    logo: tiny_skia::Pixmap,
+    scroll: Cell<f32>,
+    max_scroll: Cell<f32>,
+    pointer: Option<(f32, f32)>,
     hyprdeck_status: AppStatus,
     hyprsaver_status: AppStatus,
     /// Screen-space bounds of the "↻ Refresh" button (updated each paint).
@@ -264,8 +395,12 @@ impl AboutPanel {
     pub fn new() -> Self {
         Self {
             info: SystemInfo::collect(),
-            hyprdeck_status: ecosystem_status("hyprdeck.toml"),
-            hyprsaver_status: ecosystem_status("hyprsaver.toml"),
+            logo: distro_logo(os_field("LOGO"), os_field("ID")),
+            scroll: Cell::new(0.),
+            max_scroll: Cell::new(0.),
+            pointer: None,
+            hyprdeck_status: ecosystem_status("hyprdeck"),
+            hyprsaver_status: ecosystem_status("hyprsaver"),
             refresh_btn: std::cell::Cell::new(Rect::default()),
         }
     }
@@ -273,8 +408,8 @@ impl AboutPanel {
     /// Re-collect all system info (e.g. uptime, memory).
     fn refresh(&mut self) {
         self.info = SystemInfo::collect();
-        self.hyprdeck_status = ecosystem_status("hyprdeck.toml");
-        self.hyprsaver_status = ecosystem_status("hyprsaver.toml");
+        self.hyprdeck_status = ecosystem_status("hyprdeck");
+        self.hyprsaver_status = ecosystem_status("hyprsaver");
     }
 
     /// Access the collected system info.
@@ -332,174 +467,293 @@ impl SettingsPanel for AboutPanel {
         let accent = parse_hex(&ctx.palette.colors.accent);
         let fg = parse_hex(&ctx.palette.colors.foreground);
         let font_size = ctx.palette.fonts.size as f32;
-        let title_fs = font_size + 8.0;
-
         let x = bounds.x + H_PAD;
-        let avail_w = bounds.width - H_PAD * 2.0;
-        let mut cy = bounds.y + V_PAD;
-
-        // ── Title ─────────────────────────────────────────────────────────────
-        ctx.text
-            .draw_text(pixmap, "HyprCube", x, cy, title_fs, accent, avail_w * 0.55);
-        let ver_str = format!("v{}", self.info.hyprcube_version);
-        let ver_x = x + title_fs * 5.2;
-        ctx.text.draw_text(
-            pixmap,
-            &ver_str,
-            ver_x,
-            cy + (title_fs - font_size) * 0.5,
-            font_size,
-            overlay,
-            avail_w * 0.4,
-        );
-        cy += title_fs * 1.6;
-
-        // ── Subtitle ─────────────────────────────────────────────────────────
-        ctx.text.draw_text(
-            pixmap,
-            "Unified Settings for Hyprland",
-            x,
-            cy,
-            font_size,
-            overlay,
-            avail_w,
-        );
-        cy += font_size * 1.5 + SECTION_GAP;
-
-        // ── Refresh button (top-right corner) ─────────────────────────────────
-        let btn_text = "\u{21BB} Refresh";
-        let btn_w = font_size * 5.5;
-        let btn_x = bounds.x + bounds.width - H_PAD - btn_w;
-        let btn_y = bounds.y + V_PAD;
-        let btn_rect = Rect {
-            x: btn_x,
-            y: btn_y,
-            width: btn_w,
-            height: font_size * 1.6,
-        };
-        self.refresh_btn.set(btn_rect);
-        ctx.text.draw_text(
-            pixmap,
-            btn_text,
-            btn_x,
-            btn_y,
-            font_size,
-            overlay,
-            btn_w + 4.0,
-        );
-
-        // ── Separator ─────────────────────────────────────────────────────────
-        fill_rounded_rect(pixmap, x, cy, avail_w, 1.0, 0.0, overlay);
-        cy += 1.0 + SECTION_GAP;
-
-        // ── System info rows ──────────────────────────────────────────────────
-        let hyprland_val = self
-            .info
-            .hyprland_version
-            .as_deref()
-            .unwrap_or("not connected");
-        let memory_val = if self.info.memory_used != "unknown" {
-            format!("{} / {}", self.info.memory_used, self.info.memory_total)
-        } else {
-            "unknown".to_string()
-        };
-
-        let rows: &[(&str, &str)] = &[
-            ("Hyprland", hyprland_val),
-            ("Kernel", &self.info.kernel),
-            ("Hostname", &self.info.hostname),
-            ("Uptime", &self.info.uptime),
-            ("CPU", &self.info.cpu),
-            ("Memory", &memory_val),
-            ("GPU", &self.info.gpu),
-            ("Session", &self.info.session_type),
-        ];
-
-        let val_x = x + LABEL_W;
-        let val_w = (avail_w - LABEL_W).max(0.0);
-        for (label, value) in rows {
-            if *value == "unknown" {
-                continue;
-            }
-            ctx.text
-                .draw_text(pixmap, label, x, cy, font_size, overlay, LABEL_W);
-            ctx.text
-                .draw_text(pixmap, value, val_x, cy, font_size, fg, val_w);
-            cy += ROW_H + ROW_GAP;
+        let w = (bounds.width - 2. * H_PAD).max(1.);
+        let origin = bounds.y + V_PAD - self.scroll.get();
+        let mut y = origin;
+        let row = (font_size * 1.55).max(22.);
+        let visible = |y: f32| y >= bounds.y && y + row <= bounds.y + bounds.height;
+        if visible(y) {
+            ctx.text.draw_text(
+                pixmap,
+                &format!("HyprCube  v{}", self.info.hyprcube_version),
+                x,
+                y,
+                font_size + 5.,
+                fg,
+                w - 90.,
+            );
         }
-
-        cy += SECTION_GAP;
-
-        // ── Separator ─────────────────────────────────────────────────────────
-        fill_rounded_rect(pixmap, x, cy, avail_w, 1.0, 0.0, overlay);
-        cy += 1.0 + SECTION_GAP;
-
-        // ── Ecosystem section ─────────────────────────────────────────────────
-        ctx.text
-            .draw_text(pixmap, "Ecosystem", x, cy, font_size + 2.0, fg, avail_w);
-        cy += (font_size + 2.0) * 1.6 + ROW_GAP;
-
-        let eco: &[(&str, &AppStatus)] = &[
+        let refresh = Rect {
+            x: x + w - 76.,
+            y,
+            width: 76.,
+            height: row,
+        };
+        self.refresh_btn
+            .set(if visible(y) { refresh } else { Rect::default() });
+        if visible(y) {
+            ctx.text
+                .draw_text(pixmap, "Refresh", refresh.x, y, font_size, accent, 76.);
+        }
+        y += row + 14.;
+        let logo_size = (w * 0.25).clamp(48., LOGO_SIZE as f32);
+        if visible(y) && y + logo_size <= bounds.y + bounds.height {
+            let scale = logo_size / LOGO_SIZE as f32;
+            pixmap.draw_pixmap(
+                0,
+                0,
+                self.logo.as_ref(),
+                &Default::default(),
+                tiny_skia::Transform::from_scale(scale, scale).post_translate(x, y),
+                None,
+            );
+        }
+        let facts_x = x + logo_size + 18.;
+        let bright = parse_hex(
+            ctx.palette
+                .colors
+                .emphasis
+                .as_ref()
+                .unwrap_or(&ctx.palette.colors.accent),
+        );
+        let highlight = |pixmap: &mut tiny_skia::PixmapMut<'_>,
+                         left: f32,
+                         top: f32,
+                         height: f32| {
+            let rect = Rect {
+                x: left - 4.,
+                y: top,
+                width: x + w - left + 8.,
+                height,
+            };
+            if self
+                .pointer
+                .is_some_and(|(px, py)| bounds.contains(px, py) && rect.contains(px, py))
+            {
+                let top = top.max(bounds.y);
+                let bottom = (rect.y + height).min(bounds.y + bounds.height);
+                if bottom > top {
+                    fill_rounded_rect(pixmap, rect.x, top, rect.width, bottom - top, 4., bright);
+                }
+                Some(bright.contrasting_ink())
+            } else {
+                None
+            }
+        };
+        let label_w = (w * 0.18).clamp(66., 110.);
+        let mut facts = vec![
+            ("Host", self.info.hostname.clone()),
+            ("OS", self.info.os.clone()),
+            ("Kernel", self.info.kernel.clone()),
+            (
+                "Hyprland",
+                self.info
+                    .hyprland_version
+                    .clone()
+                    .unwrap_or_else(|| "Disconnected".into()),
+            ),
+            ("Session", self.info.session_type.clone()),
+            ("Uptime", self.info.uptime.clone()),
+            ("CPU", self.info.cpu.clone()),
+            (
+                "Memory",
+                format!("{} / {}", self.info.memory_used, self.info.memory_total),
+            ),
+        ];
+        for adapter in &self.info.adapters {
+            facts.push(("GPU", adapter.model.clone()));
+            if let Some(driver) = &adapter.driver {
+                facts.push(("Driver", driver.clone()));
+            }
+            if let Some(bytes) = adapter.vram {
+                facts.push(("VRAM", format!("{:.1} GiB", bytes as f64 / 1073741824.)));
+            }
+        }
+        for (label, value) in facts {
+            let width = (x + w - facts_x - label_w).max(1.);
+            let mut lines = vec![String::new()];
+            for word in value.split_whitespace() {
+                let line = lines.last_mut().unwrap();
+                let next = if line.is_empty() {
+                    word.into()
+                } else {
+                    format!("{line} {word}")
+                };
+                if !line.is_empty() && ctx.text.measure_text(&next, font_size, 10000.).0 > width {
+                    lines.push(word.to_owned());
+                } else {
+                    *line = next;
+                }
+            }
+            let ink = highlight(pixmap, facts_x, y, row * lines.len() as f32);
+            if visible(y) {
+                ctx.text.draw_text(
+                    pixmap,
+                    label,
+                    facts_x,
+                    y,
+                    font_size,
+                    ink.unwrap_or(accent),
+                    label_w,
+                );
+            }
+            for line in lines {
+                if visible(y) {
+                    ctx.text.draw_text(
+                        pixmap,
+                        &line,
+                        facts_x + label_w,
+                        y,
+                        font_size,
+                        ink.unwrap_or(fg),
+                        width,
+                    );
+                }
+                y += row;
+            }
+        }
+        let section = |title: &str,
+                       y: &mut f32,
+                       ctx: &mut hyprcube_core::text::RenderContext<'_>,
+                       pixmap: &mut tiny_skia::PixmapMut<'_>| {
+            *y += 9.;
+            if visible(*y) {
+                let fg = highlight(pixmap, x, *y, row + 8.).unwrap_or(fg);
+                fill_rounded_rect(pixmap, x, *y, w, 1., 0., overlay);
+                ctx.text
+                    .draw_text(pixmap, title, x, *y + 5., font_size + 2., fg, w);
+            }
+            *y += row + 10.;
+        };
+        section("Ecosystem", &mut y, ctx, pixmap);
+        let col = x + (w * 0.38).min(210.);
+        for (name, status) in [
             ("HyprDeck", &self.hyprdeck_status),
             ("HyprSaver", &self.hyprsaver_status),
-        ];
-        for (label, status) in eco {
-            let val_color = if **status == AppStatus::Installed {
-                accent
-            } else {
-                overlay
-            };
-            ctx.text
-                .draw_text(pixmap, label, x, cy, font_size, overlay, LABEL_W);
-            ctx.text.draw_text(
-                pixmap,
-                status.as_str(),
-                val_x,
-                cy,
-                font_size,
-                val_color,
-                val_w,
-            );
-            cy += ROW_H + ROW_GAP;
+        ] {
+            if visible(y) {
+                let hovered_ink = highlight(pixmap, x, y, row);
+                let fg = hovered_ink.unwrap_or(fg);
+                ctx.text
+                    .draw_text(pixmap, name, x, y, font_size, fg, col - x);
+                if *status == AppStatus::Installed {
+                    let bg = parse_hex(&ctx.palette.colors.background);
+                    let cyan = if bg.r + bg.g + bg.b > 1.5 {
+                        Color::new(0., 0.38, 0.43, 1.)
+                    } else {
+                        Color::new(0.2, 0.9, 0.94, 1.)
+                    };
+                    ctx.text.draw_text(
+                        pixmap,
+                        "✓",
+                        col,
+                        y,
+                        font_size,
+                        hovered_ink.unwrap_or(cyan),
+                        22.,
+                    );
+                }
+                ctx.text.draw_text(
+                    pixmap,
+                    status.as_str(),
+                    col + 23.,
+                    y,
+                    font_size,
+                    fg,
+                    w - (col - x) - 23.,
+                );
+            }
+            y += row;
         }
-
-        cy += SECTION_GAP;
-        fill_rounded_rect(pixmap, x, cy, avail_w, 1.0, 0.0, overlay);
-        cy += 1.0 + SECTION_GAP;
-
-        // ── Project and attribution section ─────────────────────────────────
-        ctx.text.draw_text(
-            pixmap,
-            "Project & Licenses",
-            x,
-            cy,
-            font_size + 2.0,
-            fg,
-            avail_w,
-        );
-        cy += (font_size + 2.0) * 1.6;
-        let notices = [
-            "HyprCube — MIT License — github.com/maravexa/hyprcube",
-            "HyprDeck and HyprSaver — MIT License",
-            "Hyprland and Hyprpaper — independent Hypr ecosystem projects",
-            "Built with Rust, Smithay Client Toolkit, tiny-skia, and cosmic-text",
-            "Complete dependency license texts are distributed with their source packages.",
-        ];
-        for notice in notices {
-            ctx.text.draw_text(
+        section("Project & licenses", &mut y, ctx, pixmap);
+        for (name, license) in [
+            ("HyprCube", "MIT · Mara Vexa"),
+            ("HyprDeck", "MIT · Mara Vexa"),
+            ("HyprSaver", "MIT · Mara Vexa"),
+            ("Hyprland", "BSD-3-Clause"),
+            ("Hyprpaper", "BSD-3-Clause"),
+            ("Rust", "MIT or Apache-2.0"),
+            ("Smithay Client Toolkit", "MIT"),
+            ("tiny-skia", "BSD-3-Clause"),
+            ("cosmic-text", "MIT or Apache-2.0"),
+            ("resvg", "Apache-2.0 or MIT"),
+        ] {
+            if visible(y) {
+                let hovered_ink = highlight(pixmap, x, y, row);
+                let fg = hovered_ink.unwrap_or(fg);
+                ctx.text
+                    .draw_text(pixmap, name, x, y, font_size, fg, col - x - 4.);
+                ctx.text
+                    .draw_text(pixmap, license, col, y, font_size, fg, w - (col - x));
+            }
+            y += row;
+        }
+        for note in [
+            "github.com/maravexa/hyprcube",
+            "Full license texts accompany each source package.",
+            "Distribution artwork comes from the installed OS.",
+        ] {
+            if visible(y) {
+                let hovered_ink = highlight(pixmap, x, y, row);
+                let fg = hovered_ink.unwrap_or(fg);
+                ctx.text.draw_text(pixmap, note, x, y, font_size, fg, w);
+            }
+            y += row;
+        }
+        let max = (y - origin + 2. * V_PAD - bounds.height).max(0.);
+        self.max_scroll.set(max);
+        self.scroll.set(self.scroll.get().min(max));
+        if max > 0. {
+            let track = bounds.height;
+            let h = track * track / (track + max);
+            fill_rounded_rect(
                 pixmap,
-                notice,
-                x,
-                cy,
-                (font_size - 1.0).max(9.0),
+                bounds.x + bounds.width - 4.,
+                bounds.y + (track - h) * self.scroll.get() / max,
+                3.,
+                h,
+                1.5,
                 overlay,
-                avail_w,
             );
-            cy += (font_size * 1.35).max(18.0);
         }
     }
 
-    fn event(&mut self, event: &Event, _bounds: Rect) -> EventResponse {
+    fn event(&mut self, event: &Event, bounds: Rect) -> EventResponse {
+        if let Event::PointerMove { x, y } = *event {
+            let pointer = bounds.contains(x, y).then_some((x, y));
+            let changed = self.pointer != pointer;
+            self.pointer = pointer;
+            return EventResponse {
+                consumed: changed,
+                action: None,
+            };
+        }
+        let delta = match event {
+            Event::Scroll { dy, .. } => Some(dy * 30.),
+            Event::KeyPress { key, .. } => match key.as_str() {
+                "Down" => Some(24.),
+                "Up" => Some(-24.),
+                "PageDown" => Some(bounds.height * 0.8),
+                "PageUp" => Some(-bounds.height * 0.8),
+                "Home" => Some(-self.max_scroll.get()),
+                "End" => Some(self.max_scroll.get()),
+                "Return" => {
+                    self.refresh();
+                    Some(0.)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            self.scroll
+                .set((self.scroll.get() + delta).clamp(0., self.max_scroll.get()));
+            return EventResponse {
+                consumed: true,
+                action: None,
+            };
+        }
         if let Event::PointerUp { x, y } = event {
             if self.refresh_btn.get().contains(*x, *y) {
                 self.refresh();
@@ -519,6 +773,37 @@ impl SettingsPanel for AboutPanel {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unknown_distribution_gets_a_visible_fallback() {
+        let fallback = distro_logo(None, None);
+        assert!(fallback.data().chunks_exact(4).any(|px| px[3] > 0));
+        assert_eq!(
+            distro_logo(
+                Some("../anything".into()),
+                Some("unregistered-qa-os".into())
+            )
+            .data(),
+            fallback.data()
+        );
+    }
+
+    #[test]
+    fn gpu_names_use_both_ids() {
+        assert_eq!(
+            amd_model("73DF, C3, Mobile\n73DF, C5, Desktop", "73df", "c5").as_deref(),
+            Some("Desktop")
+        );
+        assert!(amd_model("73DF, C3, Mobile", "73df", "c5").is_none());
+        assert_eq!(
+            pci_model(
+                "1234  A\n\t0001  First\n1002  B\n\t0001  Second",
+                "1002",
+                "0001"
+            )
+            .as_deref(),
+            Some("Second")
+        );
+    }
     #[test]
     fn system_info_has_version() {
         let info = SystemInfo::collect();
@@ -555,11 +840,11 @@ mod tests {
     fn memory_info_format() {
         let (used, total) = memory_info();
         assert!(
-            used.contains("GB") || used == "unknown",
+            used.contains("GiB") || used == "unknown",
             "unexpected: '{used}'"
         );
         assert!(
-            total.contains("GB") || total == "unknown",
+            total.contains("GiB") || total == "unknown",
             "unexpected: '{total}'"
         );
     }

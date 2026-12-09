@@ -93,7 +93,7 @@ over the Hyprland command socket and records the old value in its undo stack.
 Palette and other fields without a Hyprland section do not have an IPC keyword
 and do not mark that stack dirty.
 
-Save writes the shared `hyprland.conf` and palette plus each dirty panel-local
+Save writes `hyprland.conf` for pending Hyprland edits, the palette for pending Appearance edits, and each dirty panel-local
 configuration. HyprDeck is validated with `hyprdeck --validate-config` before
 an atomic replacement with a `.bak` copy; HyprSaver and Hyprpaper use atomic
 same-directory replacements. A save error aborts the remaining flow: Hyprland

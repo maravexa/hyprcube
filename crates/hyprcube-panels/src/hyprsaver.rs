@@ -134,10 +134,12 @@ impl HyprsaverPanel {
     }
 
     fn launch_preview(&self) -> Result<(), PanelError> {
-        Command::new(hyprsaver_binary())
-            .args(["--preview", "--config"])
-            .arg(&self.path)
-            .stdin(std::process::Stdio::null())
+        let mut cmd = Command::new(hyprsaver_binary());
+        cmd.arg("--preview");
+        if self.path.is_file() {
+            cmd.arg("--config").arg(&self.path);
+        }
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -274,11 +276,13 @@ impl SettingsPanel for HyprsaverPanel {
             self.field(
                 "general.palette",
                 "Palette",
-                "Built-in, user, LUT, or gradient palette.",
+                "Automatic uses the shared palette when available and honors configured rotation.",
                 FieldType::SearchableChoice {
-                    options: self.palettes.clone(),
+                    options: std::iter::once((String::new(), "Automatic".into()))
+                        .chain(self.palettes.iter().cloned())
+                        .collect(),
                 },
-                "cycle",
+                "",
             ),
             self.field(
                 "general.shader_cycle_interval",
@@ -474,6 +478,16 @@ impl SettingsPanel for HyprsaverPanel {
             return Err(PanelError::UnknownKey(key.into()));
         }
         let old = self.value(key).map(display_value).unwrap_or_default();
+        if key == "general.palette" && value.is_empty() {
+            if let Some(general) = self
+                .table_mut()?
+                .get_mut("general")
+                .and_then(toml::Value::as_table_mut)
+            {
+                self.dirty |= general.remove("palette").is_some();
+            }
+            return Ok(old);
+        }
         let parsed = parse_field_value(key, value)?;
         table_set_path(self.table_mut()?, key, parsed)?;
         self.dirty = true;

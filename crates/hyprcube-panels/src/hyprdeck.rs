@@ -705,7 +705,7 @@ mod tests {
                     label: "Theme".into(),
                     description: "Theme choice".into(),
                     field_type: ConfigFieldType::Choice {
-                        options: vec!["win7".into(), "gnome_classic".into()],
+                        options: vec!["win7".into(), "vexa".into()],
                         default: "win7".into(),
                     },
                 },
@@ -728,8 +728,8 @@ mod tests {
                     modules: vec!["clock".into()],
                 },
                 ThemeMetadata {
-                    id: "gnome_classic".into(),
-                    name: "Classic GNOME".into(),
+                    id: "vexa".into(),
+                    name: "Vexa".into(),
                     description: String::new(),
                     modules: vec!["clock".into()],
                 },
@@ -845,7 +845,7 @@ second"""
         let fields = panel().fields();
         let theme = fields.iter().find(|field| field.key == "theme").unwrap();
         assert!(matches!(&theme.field_type, FieldType::Choice { options }
-            if options.iter().map(String::as_str).eq(["win7", "gnome_classic"])));
+            if options.iter().map(String::as_str).eq(["win7", "vexa"])));
         let format = fields
             .iter()
             .find(|field| field.key == "module:clock:format")
@@ -859,7 +859,7 @@ second"""
     #[test]
     fn writes_values_with_toml_types() {
         let mut panel = panel();
-        panel.set_value("theme", "gnome_classic").unwrap();
+        panel.set_value("theme", "vexa").unwrap();
         panel
             .set_value("module:clock:show_seconds", "true")
             .unwrap();
@@ -870,7 +870,7 @@ second"""
             .set_value("module:clock:commands.refresh", "hyprctl reload")
             .unwrap();
         let config = panel.config().unwrap();
-        assert_eq!(config["theme"].as_str(), Some("gnome_classic"));
+        assert_eq!(config["theme"].as_str(), Some("vexa"));
         assert_eq!(
             config["modules"]["clock"]["show_seconds"].as_bool(),
             Some(true)

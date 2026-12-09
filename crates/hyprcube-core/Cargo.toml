@@ -10,6 +10,7 @@ readme.workspace = true
 description = "Rendering, widgets, palette, IPC, and undo primitives for HyprCube"
 
 [dependencies]
+tempfile.workspace = true
 tiny-skia = { workspace = true }
 cosmic-text = { workspace = true }
 tokio = { workspace = true }

@@ -37,12 +37,14 @@ priority = "optional"
 assets = [
   ["target/release/hyprcube", "usr/bin/", "755"],
   ["../../README.md", "usr/share/doc/hyprcube/README.md", "644"],
+  ["../hyprcube-core/themes/vexa.toml", "usr/share/hyprcube/palettes/vexa.toml", "644"],
 ]
 
 [package.metadata.generate-rpm]
 assets = [
   { source = "target/release/hyprcube", dest = "/usr/bin/hyprcube", mode = "755" },
   { source = "../../README.md", dest = "/usr/share/doc/hyprcube/README.md", mode = "644" },
+  { source = "../hyprcube-core/themes/vexa.toml", dest = "/usr/share/hyprcube/palettes/vexa.toml", mode = "644" },
   { source = "../../LICENSE", dest = "/usr/share/licenses/hyprcube/LICENSE", mode = "644" },
 ]
 

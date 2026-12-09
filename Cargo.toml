@@ -8,7 +8,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 authors = ["Mara Vexa"]
@@ -23,6 +23,8 @@ wayland-client = "0.31"
 
 # Rendering
 tiny-skia = "0.12"
+resvg = { version = "0.48.1", default-features = false }
+tempfile = "3"
 cosmic-text = "0.12"
 
 # Async
@@ -47,6 +49,6 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 freedesktop-icons = "0.2"
 
 # Internal crates
-hyprcube-core = { version = "0.1.0", path = "crates/hyprcube-core" }
-hyprcube-panels = { version = "0.1.0", path = "crates/hyprcube-panels" }
-hyprcube-hyprconf = { version = "0.1.0", path = "crates/hyprcube-hyprconf" }
+hyprcube-core = { version = "0.2.0", path = "crates/hyprcube-core" }
+hyprcube-panels = { version = "0.2.0", path = "crates/hyprcube-panels" }
+hyprcube-hyprconf = { version = "0.2.0", path = "crates/hyprcube-hyprconf" }
