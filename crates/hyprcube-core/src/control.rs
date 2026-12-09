@@ -184,16 +184,21 @@ pub fn paint_button(
     state: ControlState,
 ) {
     let ink = paint_control(pixmap, bounds, &ctx.palette.colors, tone, state);
-    let width = (bounds.width - 16.).max(0.);
+    let horizontal_padding = (bounds.width * 0.10).clamp(4., 8.);
+    let width = (bounds.width - 2. * horizontal_padding).max(0.);
     if width == 0. {
         return;
     }
     let font = (ctx.palette.fonts.size as f32).min(bounds.height / 1.4);
-    let (text_width, _) = ctx.text.measure_text(label, font, width);
+    // Measure a single line so the final glyph never wraps below a compact button.
+    let (natural_width, _) = ctx.text.measure_text(label, font, 2048.);
+    let fit = ((width - 1.) / natural_width.max(1.)).clamp(0.5, 1.);
+    let text_width = natural_width * fit;
+    let font = font * fit;
     ctx.text.draw_text(
         pixmap,
         label,
-        bounds.x + 8. + (width - text_width).max(0.) / 2.,
+        bounds.x + horizontal_padding + (width - text_width).max(0.) / 2.,
         bounds.y + (bounds.height - font * 1.3) / 2.,
         font,
         ink,
