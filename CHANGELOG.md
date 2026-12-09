@@ -22,6 +22,9 @@ Coordinated HyprSuite release with [HyprDeck 0.2.0](https://github.com/maravexa/
 
 - More legible settings navigation, appearance previews, and installed-project
   indicators. Appearance derives shared colors from one saved palette.
+- Sidebar, history, and editor buttons use distinct selected, focused, and
+  primary states. Vexa publishes optional shared control colors without
+  invalidating existing version-one palette files.
 
 ### Release infrastructure
 

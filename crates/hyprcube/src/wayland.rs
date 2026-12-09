@@ -34,6 +34,7 @@ use crate::preview::PreviewEngine;
 use crate::registry::PanelRegistry;
 use crate::sidebar;
 use hyprcube_core::color::Color;
+use hyprcube_core::control::{paint_button, ControlState, ControlTone};
 use hyprcube_core::layout::Rect;
 use hyprcube_core::palette::Palette;
 use hyprcube_core::render::fill_rounded_rect;
@@ -56,6 +57,12 @@ pub enum WaylandError {
     Init(String),
     #[error("wayland dispatch error: {0}")]
     Dispatch(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FooterAction {
+    Save,
+    Revert,
 }
 
 pub struct HyprCubeApp {
@@ -100,6 +107,8 @@ pub struct HyprCubeApp {
     pointer_x: f64,
     pointer_y: f64,
     hover_panel: Option<usize>,
+    footer_hover: Option<FooterAction>,
+    footer_pressed: Option<FooterAction>,
 
     // Keyboard state
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -267,6 +276,19 @@ impl HyprCubeApp {
         }
     }
 
+    fn footer_action_at(&self, x: f32, y: f32) -> Option<FooterAction> {
+        if !self.is_dirty() {
+            return None;
+        }
+        if self.save_btn_rect().contains(x, y) {
+            Some(FooterAction::Save)
+        } else if self.revert_btn_rect().contains(x, y) {
+            Some(FooterAction::Revert)
+        } else {
+            None
+        }
+    }
+
     fn draw(&mut self, _qh: &QueueHandle<Self>) {
         let width = self.width;
         let height = self.height;
@@ -337,6 +359,7 @@ impl HyprCubeApp {
             &palette,
             &mut self.text_renderer,
             self.hover_panel,
+            (self.footer_hover, self.footer_pressed),
             width,
             height,
             self.form.as_ref(),
@@ -392,6 +415,7 @@ impl HyprCubeApp {
         palette: &Palette,
         text_renderer: &mut TextRenderer,
         hover_panel: Option<usize>,
+        footer: (Option<FooterAction>, Option<FooterAction>),
         width: u32,
         height: u32,
         form: Option<&FormLayout>,
@@ -403,8 +427,6 @@ impl HyprCubeApp {
             .unwrap_or(Color::new(0.118, 0.118, 0.18, 1.0));
         let surface_c = Color::from_hex(&palette.colors.surface)
             .unwrap_or(Color::new(0.192, 0.196, 0.267, 1.0));
-        let accent_c =
-            Color::from_hex(&palette.colors.accent).unwrap_or(Color::new(0.537, 0.706, 0.98, 1.0));
         let fg = Color::from_hex(&palette.colors.foreground)
             .unwrap_or(Color::new(0.804, 0.839, 0.957, 1.0));
         let overlay_c = Color::from_hex(&palette.colors.overlay)
@@ -424,10 +446,7 @@ impl HyprCubeApp {
             &panels,
             registry.active_index(),
             hover_panel,
-            surface_c,
-            accent_c,
-            fg,
-            overlay_c,
+            &palette.colors,
             height as f32,
             font_size,
         );
@@ -526,44 +545,39 @@ impl HyprCubeApp {
             fill_rounded_rect(&mut pm, content_x, bar_y, bar_w, 1.0, 0.0, overlay_c);
 
             let btn_y = bar_y + (ACTION_BAR_H - BTN_H) / 2.0;
-            let btn_text_y = btn_y + (BTN_H - font_size * 1.2) / 2.0;
-
-            // Save button (accent background).
+            let mut ctx = RenderContext {
+                text: text_renderer,
+                palette,
+            };
             let save_x = content_x + bar_w - BTN_W;
-            fill_rounded_rect(&mut pm, save_x, btn_y, BTN_W, BTN_H, 6.0, accent_c);
-            let (save_lbl_w, _) = text_renderer.measure_text(save_label, font_size, BTN_W);
-            let save_text_x = save_x + (BTN_W - save_lbl_w) / 2.0;
-            text_renderer.draw_text(
-                &mut pm,
-                save_label,
-                save_text_x,
-                btn_text_y,
-                font_size,
-                accent_c.contrasting_ink(),
-                BTN_W,
-            );
-
-            // Revert button (slightly lighter surface background).
-            let revert_x = save_x - BTN_W - BTN_GAP;
-            let revert_bg = Color::new(
-                (surface_c.r + 0.06).min(1.0),
-                (surface_c.g + 0.06).min(1.0),
-                (surface_c.b + 0.06).min(1.0),
-                surface_c.a,
-            );
-            fill_rounded_rect(&mut pm, revert_x, btn_y, BTN_W, BTN_H, 6.0, revert_bg);
-            let revert_label = "Revert";
-            let (revert_lbl_w, _) = text_renderer.measure_text(revert_label, font_size, BTN_W);
-            let revert_text_x = revert_x + (BTN_W - revert_lbl_w) / 2.0;
-            text_renderer.draw_text(
-                &mut pm,
-                revert_label,
-                revert_text_x,
-                btn_text_y,
-                font_size,
-                fg,
-                BTN_W,
-            );
+            for (action, x, label, tone) in [
+                (FooterAction::Save, save_x, save_label, ControlTone::Primary),
+                (
+                    FooterAction::Revert,
+                    save_x - BTN_W - BTN_GAP,
+                    "Revert",
+                    ControlTone::Secondary,
+                ),
+            ] {
+                let hover = footer.0 == Some(action);
+                paint_button(
+                    &mut pm,
+                    &mut ctx,
+                    Rect {
+                        x,
+                        y: btn_y,
+                        width: BTN_W,
+                        height: BTN_H,
+                    },
+                    label,
+                    tone,
+                    ControlState {
+                        hover,
+                        pressed: hover && footer.1 == Some(action),
+                        focus: false,
+                    },
+                );
+            }
         }
     }
 
@@ -780,61 +794,28 @@ impl PointerHandler for HyprCubeApp {
     ) {
         for event in events {
             match event.kind {
-                PointerEventKind::Enter { .. } => {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     self.pointer_x = event.position.0;
                     self.pointer_y = event.position.1;
-
-                    if self.registry.active_panel().title() == "About"
-                        && (self.pointer_x < sidebar::SIDEBAR_WIDTH as f64
-                            || matches!(event.kind, PointerEventKind::Enter { .. }))
-                    {
-                        self.dispatch_content_event(WidgetEvent::PointerMove {
-                            x: self.pointer_x as f32,
-                            y: self.pointer_y as f32,
-                        });
-                    }
-                    if self.pointer_x < sidebar::SIDEBAR_WIDTH as f64 {
-                        let panel_count = self.registry.available_panels().len();
-                        let new_hover = sidebar::hit_test(self.pointer_y as f32, panel_count);
-                        if new_hover != self.hover_panel {
-                            self.hover_panel = new_hover;
-                            self.needs_redraw = true;
-                        }
-                    } else if self.hover_panel.is_some() {
-                        self.hover_panel = None;
+                    let (x, y) = (self.pointer_x as f32, self.pointer_y as f32);
+                    let hover = self.footer_action_at(x, y);
+                    if hover != self.footer_hover {
+                        self.footer_hover = hover;
                         self.needs_redraw = true;
                     }
-                }
-
-                PointerEventKind::Motion { .. } => {
-                    self.pointer_x = event.position.0;
-                    self.pointer_y = event.position.1;
-
-                    if self.registry.active_panel().title() == "About"
-                        && (self.pointer_x < sidebar::SIDEBAR_WIDTH as f64
-                            || matches!(event.kind, PointerEventKind::Enter { .. }))
-                    {
-                        self.dispatch_content_event(WidgetEvent::PointerMove {
-                            x: self.pointer_x as f32,
-                            y: self.pointer_y as f32,
-                        });
-                    }
-                    if self.pointer_x < sidebar::SIDEBAR_WIDTH as f64 {
-                        let panel_count = self.registry.available_panels().len();
-                        let new_hover = sidebar::hit_test(self.pointer_y as f32, panel_count);
-                        if new_hover != self.hover_panel {
-                            self.hover_panel = new_hover;
-                            self.needs_redraw = true;
-                        }
+                    let new_hover = if x < sidebar::SIDEBAR_WIDTH {
+                        sidebar::hit_test(y, self.registry.available_panels().len())
                     } else {
-                        if self.hover_panel.is_some() {
-                            self.hover_panel = None;
-                            self.needs_redraw = true;
-                        }
-                        self.dispatch_content_event(WidgetEvent::PointerMove {
-                            x: self.pointer_x as f32,
-                            y: self.pointer_y as f32,
-                        });
+                        None
+                    };
+                    if new_hover != self.hover_panel {
+                        self.hover_panel = new_hover;
+                        self.needs_redraw = true;
+                    }
+                    if x >= sidebar::SIDEBAR_WIDTH && hover.is_none() {
+                        self.dispatch_content_event(WidgetEvent::PointerMove { x, y });
+                    } else {
+                        self.dispatch_content_event(WidgetEvent::PointerMove { x: -1., y: -1. });
                     }
                 }
 
@@ -854,16 +835,11 @@ impl PointerHandler for HyprCubeApp {
                             continue;
                         }
 
-                        // Action bar buttons (only visible when dirty).
-                        if self.is_dirty() {
-                            if self.save_btn_rect().contains(px, py) {
-                                self.handle_save();
-                                continue;
-                            }
-                            if self.revert_btn_rect().contains(px, py) {
-                                self.handle_revert();
-                                continue;
-                            }
+                        if let Some(action) = self.footer_action_at(px, py) {
+                            self.footer_hover = Some(action);
+                            self.footer_pressed = Some(action);
+                            self.needs_redraw = true;
+                            continue;
                         }
 
                         self.dispatch_content_event(WidgetEvent::PointerDown { x: px, y: py });
@@ -871,10 +847,19 @@ impl PointerHandler for HyprCubeApp {
                 }
 
                 PointerEventKind::Release { button, .. } => {
-                    if button == 0x110 && self.pointer_x >= sidebar::SIDEBAR_WIDTH as f64 {
+                    if button == 0x110 {
                         let px = self.pointer_x as f32;
                         let py = self.pointer_y as f32;
-
+                        if let Some(pressed) = self.footer_pressed.take() {
+                            self.needs_redraw = true;
+                            if self.footer_action_at(px, py) == Some(pressed) {
+                                match pressed {
+                                    FooterAction::Save => self.handle_save(),
+                                    FooterAction::Revert => self.handle_revert(),
+                                }
+                            }
+                            continue;
+                        }
                         self.dispatch_content_event(WidgetEvent::PointerUp { x: px, y: py });
                     }
                 }
@@ -889,13 +874,11 @@ impl PointerHandler for HyprCubeApp {
                 }
 
                 PointerEventKind::Leave { .. } => {
-                    if self.registry.active_panel().title() == "About" {
-                        self.dispatch_content_event(WidgetEvent::PointerMove { x: -1., y: -1. });
-                    }
-                    if self.hover_panel.is_some() {
-                        self.hover_panel = None;
-                        self.needs_redraw = true;
-                    }
+                    self.dispatch_content_event(WidgetEvent::PointerMove { x: -1., y: -1. });
+                    let strip_changed = self.hover_panel.take().is_some();
+                    let footer_changed = self.footer_hover.take().is_some();
+                    let press_changed = self.footer_pressed.take().is_some();
+                    self.needs_redraw |= strip_changed || footer_changed || press_changed;
                 }
             }
         }
@@ -1104,6 +1087,8 @@ pub fn run(
         pointer_x: 0.0,
         pointer_y: 0.0,
         hover_panel: None,
+        footer_hover: None,
+        footer_pressed: None,
         keyboard: None,
         save_feedback: None,
         config_errors: None,

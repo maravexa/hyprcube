@@ -48,6 +48,12 @@ pub struct PaletteColors {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_primary_ink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_background: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_foreground: Option<String>,
@@ -61,6 +67,22 @@ pub struct PaletteColors {
     pub panel_inactive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_active_text: Option<String>,
+}
+
+impl PaletteColors {
+    pub fn card_background(&self) -> &str {
+        self.card_background.as_deref().unwrap_or(&self.background)
+    }
+
+    pub fn control_border(&self) -> &str {
+        self.control_border.as_deref().unwrap_or(&self.overlay)
+    }
+
+    pub fn control_primary_ink(&self) -> &str {
+        self.control_primary_ink
+            .as_deref()
+            .unwrap_or(&self.background)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,6 +147,9 @@ impl Palette {
                 c.emphasis.as_ref(),
                 c.muted.as_ref(),
                 c.selection.as_ref(),
+                c.control_primary_ink.as_ref(),
+                c.control_border.as_ref(),
+                c.card_background.as_ref(),
                 c.panel_background.as_ref(),
                 c.panel_foreground.as_ref(),
                 c.panel_accent.as_ref(),
@@ -190,6 +215,9 @@ impl Palette {
                 "emphasis",
                 "muted",
                 "selection",
+                "control_primary_ink",
+                "control_border",
+                "card_background",
                 "panel_background",
                 "panel_foreground",
                 "panel_accent",
@@ -219,6 +247,38 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instrument_roles_round_trip_and_reset_to_legacy_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("palette.toml");
+        let vexa = Palette::default();
+        vexa.save(Some(&path)).unwrap();
+        let colors = Palette::load(Some(&path)).unwrap().colors;
+        assert_eq!(colors.card_background(), "#152238");
+        assert_eq!(colors.control_border(), "#6a809e");
+        assert_eq!(colors.control_primary_ink(), "#0b152b");
+
+        let invalid = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("#152238", "bad color");
+        std::fs::write(&path, invalid).unwrap();
+        assert!(matches!(
+            Palette::load(Some(&path)),
+            Err(PaletteError::Invalid)
+        ));
+
+        let legacy: Palette =
+            toml::from_str(include_str!("../tests/fixtures/palette-v1-legacy.toml")).unwrap();
+        legacy.save(Some(&path)).unwrap();
+        let colors = Palette::load(Some(&path)).unwrap().colors;
+        assert!(colors.card_background.is_none());
+        assert!(colors.control_border.is_none());
+        assert!(colors.control_primary_ink.is_none());
+        assert_eq!(colors.card_background(), colors.background);
+        assert_eq!(colors.control_border(), colors.overlay);
+        assert_eq!(colors.control_primary_ink(), colors.background);
+    }
 
     #[test]
     fn shared_legacy_fixture_round_trips_and_rejects_bad_optional_roles() {

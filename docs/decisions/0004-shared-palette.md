@@ -29,3 +29,13 @@ HyprDeck and HyprSaver pin the legacy fixture in their tests. HyprDeck also
 pins Vexa and HyprSaver uses a synthetic set of current roles. Refresh Deck's
 pinned Vexa fixture when this preset changes. Consumers assert
 their resolved drawer colors or shader stops independently.
+
+## Midnight Instrument controls
+
+| Optional v1 role | Vexa preset | Legacy fallback |
+| --- | --- | --- |
+| `card_background` | `#152238` | `background` |
+| `control_border` | `#6A809E` | `overlay` |
+| `control_primary_ink` | `#0B152B` | `background` |
+
+Only a primary action uses solid `accent` with `control_primary_ink`. Secondary controls use `surface` and may use the functional border. Selected states use `selection` with a thin accent underline or check; keyboard focus uses its own offset outline. Hover and press are local adjustments to the control's base tone. These roles do not replace semantic severity colors or alter shader gradients. Existing v1 files remain valid and are never migrated on reads.

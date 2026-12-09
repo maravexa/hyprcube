@@ -502,6 +502,9 @@ impl SettingsPanel for HyprpaperPanel {
             }
             return consumed();
         }
+        if matches!(event, Event::KeyPress { .. }) {
+            return EventResponse::ignored();
+        }
         let apply_response = self
             .apply_button
             .event(event, &self.control_rect(bounds, 2));
@@ -511,9 +514,6 @@ impl SettingsPanel for HyprpaperPanel {
         }
         if apply_response.consumed {
             return consumed();
-        }
-        if matches!(event, Event::KeyPress { .. }) {
-            return EventResponse::ignored();
         }
         let splash_response = self
             .splash_toggle

@@ -92,17 +92,6 @@ impl FormLayout {
 
             let row_y = bounds.y + row.y_offset - self.scroll.scroll_offset;
 
-            if self.focused_row == Some(idx) {
-                hyprcube_core::render::fill_rounded_rect(
-                    pixmap,
-                    bounds.x + 4.,
-                    row_y + 5.,
-                    3.,
-                    30.,
-                    1.5,
-                    fg,
-                );
-            }
             let label_y = row_y + (ROW_MAIN_H - font_size * 1.3) / 2.0;
             ctx.text.draw_text(
                 pixmap,
@@ -135,6 +124,9 @@ impl FormLayout {
                 height: 32.0,
             };
             row.widget.paint(pixmap, wb, ctx);
+            if self.focused_row == Some(idx) {
+                hyprcube_core::control::paint_focus(pixmap, wb, &ctx.palette.colors);
+            }
         }
 
         self.scroll.paint_scrollbar(bounds, pixmap, ctx.palette);
@@ -225,7 +217,26 @@ impl FormLayout {
                     return resp;
                 }
             }
-            return EventResponse::ignored();
+            // Only buttons need passive pointer motion. Other widgets keep their
+            // existing drag/overlay behaviour and avoid work per pointer event.
+            let mut redraw = false;
+            for row in &mut self.rows {
+                if !matches!(row.field.field_type, FieldType::Action { .. }) {
+                    continue;
+                }
+                let wb = Rect {
+                    x: bounds.x + bounds.width - widget_w - H_PAD,
+                    y: bounds.y + row.y_offset - self.scroll.scroll_offset
+                        + (ROW_MAIN_H - 32.) / 2.,
+                    width: widget_w,
+                    height: 32.,
+                };
+                redraw |= row.widget.event(event, &wb).consumed;
+            }
+            return EventResponse {
+                consumed: redraw,
+                action: None,
+            };
         }
 
         match event {

@@ -9,6 +9,7 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hyprcube_core::color::Color;
+use hyprcube_core::control::{paint_button, paint_control, paint_focus, ControlState, ControlTone};
 use hyprcube_core::layout::Rect;
 use hyprcube_core::render::fill_rounded_rect;
 use hyprcube_core::text::RenderContext;
@@ -590,9 +591,12 @@ impl SettingsPanel for HistoryPanel {
                 ctx,
                 Self::button_rect(bounds, index),
                 label,
-                surface,
-                fg,
-                font,
+                if index == 2 {
+                    ControlTone::Danger
+                } else {
+                    ControlTone::Secondary
+                },
+                ControlState::default(),
             );
         }
 
@@ -604,12 +608,11 @@ impl SettingsPanel for HistoryPanel {
             input.width,
             input.height,
             5.0,
-            if self.snapshot_focused {
-                overlay
-            } else {
-                surface
-            },
+            surface,
         );
+        if self.snapshot_focused {
+            paint_focus(pixmap, input, &ctx.palette.colors);
+        }
         let input_text = if self.snapshot_name.is_empty() {
             "Snapshot name…"
         } else {
@@ -633,9 +636,8 @@ impl SettingsPanel for HistoryPanel {
             ctx,
             Self::snapshot_button_rect(bounds),
             "Save snapshot",
-            accent,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-            font,
+            ControlTone::Primary,
+            ControlState::default(),
         );
 
         let filters = [
@@ -654,19 +656,15 @@ impl SettingsPanel for HistoryPanel {
                 Self::filter_rect(bounds, index),
                 filter,
                 if self.filter == *filter {
-                    accent
+                    ControlTone::Selected
                 } else {
-                    surface
+                    ControlTone::Quiet
                 },
-                if self.filter == *filter {
-                    Color::new(1.0, 1.0, 1.0, 1.0)
-                } else {
-                    fg
-                },
-                font - 1.0,
+                ControlState::default(),
             );
         }
 
+        let card = Color::from_hex(ctx.palette.colors.card_background()).unwrap_or(surface);
         let list = Self::revision_list_rect(bounds);
         let diff = Rect {
             x: list.x + list.width + 10.0,
@@ -674,24 +672,8 @@ impl SettingsPanel for HistoryPanel {
             width: (bounds.x + bounds.width - list.x - list.width - 10.0).max(0.0),
             height: list.height,
         };
-        fill_rounded_rect(
-            pixmap,
-            list.x,
-            list.y,
-            list.width,
-            list.height,
-            6.0,
-            surface,
-        );
-        fill_rounded_rect(
-            pixmap,
-            diff.x,
-            diff.y,
-            diff.width,
-            diff.height,
-            6.0,
-            surface,
-        );
+        fill_rounded_rect(pixmap, list.x, list.y, list.width, list.height, 6.0, card);
+        fill_rounded_rect(pixmap, diff.x, diff.y, diff.width, diff.height, 6.0, card);
 
         for (index, revision) in self
             .revisions
@@ -706,7 +688,13 @@ impl SettingsPanel for HistoryPanel {
                 height: REVISION_ROW_HEIGHT - 3.0,
             };
             if index == self.selected {
-                fill_rounded_rect(pixmap, row.x, row.y, row.width, row.height, 4.0, accent);
+                paint_control(
+                    pixmap,
+                    row,
+                    &ctx.palette.colors,
+                    ControlTone::Selected,
+                    ControlState::default(),
+                );
             }
             let age = revision_age(revision.timestamp);
             let snapshots = if revision.snapshots.is_empty() {
@@ -873,35 +861,6 @@ impl SettingsPanel for HistoryPanel {
         }
         EventResponse::ignored()
     }
-}
-
-fn paint_button(
-    pixmap: &mut tiny_skia::PixmapMut<'_>,
-    ctx: &mut RenderContext<'_>,
-    rect: Rect,
-    label: &str,
-    background: Color,
-    foreground: Color,
-    font_size: f32,
-) {
-    fill_rounded_rect(
-        pixmap,
-        rect.x,
-        rect.y,
-        rect.width,
-        rect.height,
-        5.0,
-        background,
-    );
-    ctx.text.draw_text(
-        pixmap,
-        label,
-        rect.x + 8.0,
-        rect.y + 6.0,
-        font_size,
-        foreground,
-        rect.width - 16.0,
-    );
 }
 
 fn handled() -> EventResponse {

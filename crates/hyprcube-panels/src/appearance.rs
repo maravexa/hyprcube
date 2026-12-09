@@ -21,7 +21,7 @@ const ROW_GAP: f32 = 8.0;
 const LABEL_H: f32 = 20.0;
 const PICKER_ROW_H: f32 = 32.0; // collapsed picker height
 
-const COLOR_FIELDS: [(&str, &str); 16] = [
+const COLOR_FIELDS: [(&str, &str); 19] = [
     ("colors.background", "Background"),
     ("colors.foreground", "Foreground"),
     ("colors.accent", "Accent"),
@@ -31,6 +31,9 @@ const COLOR_FIELDS: [(&str, &str); 16] = [
     ("colors.emphasis", "Bright accent"),
     ("colors.muted", "Secondary text"),
     ("colors.selection", "Selection fill"),
+    ("colors.card_background", "Card background"),
+    ("colors.control_border", "Control border"),
+    ("colors.control_primary_ink", "Primary control text"),
     ("colors.panel_background", "Panel background"),
     ("colors.panel_foreground", "Panel text"),
     ("colors.panel_accent", "Panel accent"),
@@ -418,6 +421,21 @@ impl SettingsPanel for AppearancePanel {
                 .selection
                 .replace(value.into())
                 .unwrap_or_else(|| pal.colors.surface.clone())),
+            "colors.card_background" => Ok(pal
+                .colors
+                .card_background
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.background.clone())),
+            "colors.control_border" => Ok(pal
+                .colors
+                .control_border
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.overlay.clone())),
+            "colors.control_primary_ink" => Ok(pal
+                .colors
+                .control_primary_ink
+                .replace(value.into())
+                .unwrap_or_else(|| pal.colors.background.clone())),
             "colors.panel_background" => Ok(pal
                 .colors
                 .panel_background
@@ -521,16 +539,6 @@ impl SettingsPanel for AppearancePanel {
 
         // ── Pass 1: base layer ───────────────────────────────────────────────
 
-        if let Some(idx) = self.palette_focus {
-            let focus_y = if idx == 0 {
-                layout.preset_drop_y
-            } else {
-                layout.color_pick_y[idx - 1]
-            };
-            if visible(focus_y, 32.) {
-                fill_rounded_rect(pixmap, bounds.x + 4., sy(focus_y), 3., 32., 1.5, fg);
-            }
-        }
         if visible(layout.palette_section_y, SECTION_H) {
             paint_section(
                 pixmap,
@@ -588,6 +596,9 @@ impl SettingsPanel for AppearancePanel {
                 height: layout.preset_drop_h,
             };
             self.preset_dropdown.paint(pixmap, wb, ctx);
+            if self.palette_focus == Some(0) {
+                hyprcube_core::control::paint_focus(pixmap, wb, &ctx.palette.colors);
+            }
             self.preset_dropdown.paint_overlay(pixmap, wb, ctx);
         }
 
@@ -607,6 +618,9 @@ impl SettingsPanel for AppearancePanel {
             if visible(layout.color_pick_y[i], layout.color_pick_h[i]) {
                 let wb = self.picker_header_wb(&bounds, sy(layout.color_pick_y[i]));
                 self.color_pickers[i].paint(pixmap, wb, ctx);
+                if self.palette_focus == Some(i + 1) {
+                    hyprcube_core::control::paint_focus(pixmap, wb, &ctx.palette.colors);
+                }
             }
         }
 
@@ -1203,6 +1217,9 @@ fn color_hex_from_palette(pal: &Palette, key: &str) -> String {
             .as_ref()
             .unwrap_or(&pal.colors.surface)
             .clone(),
+        "colors.card_background" => pal.colors.card_background().to_owned(),
+        "colors.control_border" => pal.colors.control_border().to_owned(),
+        "colors.control_primary_ink" => pal.colors.control_primary_ink().to_owned(),
         "colors.panel_background" => pal
             .colors
             .panel_background

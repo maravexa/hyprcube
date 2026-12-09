@@ -1,6 +1,7 @@
 use tiny_skia::{Paint, PathBuilder, PixmapMut, Transform};
 
 use crate::color::Color;
+use crate::control::{paint_button, ControlState, ControlTone};
 use crate::layout::Rect;
 use crate::palette::Palette;
 use crate::render::fill_rounded_rect;
@@ -216,6 +217,8 @@ pub struct Button {
     pub key: String,
     pub label: String,
     pressed: bool,
+    hover: bool,
+    tone: ControlTone,
 }
 
 impl Button {
@@ -224,6 +227,23 @@ impl Button {
             key: key.into(),
             label: label.into(),
             pressed: false,
+            hover: false,
+            tone: ControlTone::Secondary,
+        }
+    }
+
+    pub fn with_tone(mut self, tone: ControlTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    fn activation(&self) -> EventResponse {
+        EventResponse {
+            consumed: true,
+            action: Some(WidgetAction::ValueChanged {
+                key: self.key.clone(),
+                value: "true".into(),
+            }),
         }
     }
 }
@@ -237,58 +257,53 @@ impl Widget for Button {
     }
 
     fn paint(&self, pixmap: &mut PixmapMut<'_>, bounds: Rect, ctx: &mut RenderContext<'_>) {
-        let accent = parse_color(
-            &ctx.palette.colors.accent,
-            Color::new(0.537, 0.706, 0.98, 1.0),
-        );
-        let color = if self.pressed {
-            Color::new(accent.r * 0.8, accent.g * 0.8, accent.b * 0.8, accent.a)
-        } else {
-            accent
-        };
-        fill_rounded_rect(
+        paint_button(
             pixmap,
-            bounds.x,
-            bounds.y,
-            bounds.width,
-            bounds.height,
-            6.0,
-            color,
-        );
-        let font_size = ctx.palette.fonts.size as f32;
-        ctx.text.draw_text(
-            pixmap,
+            ctx,
+            bounds,
             &self.label,
-            bounds.x + 10.0,
-            bounds.y + (bounds.height - font_size * 1.3) / 2.0,
-            font_size,
-            color.contrasting_ink(),
-            bounds.width - 20.0,
+            self.tone,
+            ControlState {
+                hover: self.hover,
+                pressed: self.pressed && self.hover,
+                focus: false,
+            },
         );
     }
 
     fn event(&mut self, event: &Event, bounds: &Rect) -> EventResponse {
         match event {
+            Event::KeyPress { key, .. } if matches!(key.as_str(), "Return" | "Enter" | "Space") => {
+                self.activation()
+            }
+            Event::PointerMove { x, y } => {
+                let hover = bounds.contains(*x, *y);
+                let changed = self.hover != hover;
+                self.hover = hover;
+                EventResponse {
+                    consumed: changed,
+                    action: None,
+                }
+            }
             Event::PointerDown { x, y } if bounds.contains(*x, *y) => {
                 self.pressed = true;
+                self.hover = true;
                 EventResponse {
                     consumed: true,
                     action: None,
                 }
             }
             Event::PointerUp { x, y } => {
-                let activate = self.pressed && bounds.contains(*x, *y);
+                let was_pressed = self.pressed;
                 self.pressed = false;
-                if activate {
-                    EventResponse {
-                        consumed: true,
-                        action: Some(WidgetAction::ValueChanged {
-                            key: self.key.clone(),
-                            value: "true".into(),
-                        }),
-                    }
+                self.hover = bounds.contains(*x, *y);
+                if was_pressed && self.hover {
+                    self.activation()
                 } else {
-                    EventResponse::ignored()
+                    EventResponse {
+                        consumed: was_pressed,
+                        action: None,
+                    }
                 }
             }
             _ => EventResponse::ignored(),
@@ -1793,6 +1808,39 @@ impl ScrollArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_activates_from_keyboard_and_cancels_an_outside_release() {
+        let mut button = Button::new("test.action", "Apply");
+        let bounds = Rect {
+            x: 5.,
+            y: 5.,
+            width: 100.,
+            height: 32.,
+        };
+        assert!(button
+            .event(&Event::PointerDown { x: 15., y: 15. }, &bounds)
+            .action
+            .is_none());
+        assert!(
+            button
+                .event(&Event::PointerMove { x: 0., y: 0. }, &bounds)
+                .consumed
+        );
+        assert!(button
+            .event(&Event::PointerUp { x: 0., y: 0. }, &bounds)
+            .action
+            .is_none());
+        assert!(
+            !button
+                .event(&Event::PointerUp { x: 15., y: 15. }, &bounds)
+                .consumed
+        );
+        assert!(matches!(
+            button.event(&Event::KeyPress { key: "Return".into(), utf8: None }, &bounds).action,
+            Some(WidgetAction::ValueChanged { key, .. }) if key == "test.action"
+        ));
+    }
 
     #[test]
     fn label_measure_approximate() {

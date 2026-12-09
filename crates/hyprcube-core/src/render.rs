@@ -1,6 +1,7 @@
-use tiny_skia::{Paint, PathBuilder, PixmapMut, Transform};
+use tiny_skia::{Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
 
 use crate::color::Color;
+use crate::layout::Rect;
 
 /// Draw a filled rounded rectangle onto `pixmap`.
 pub fn fill_rounded_rect(
@@ -12,6 +13,43 @@ pub fn fill_rounded_rect(
     radius: f32,
     color: Color,
 ) {
+    let Some(path) = rounded_rect(x, y, width, height, radius) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    let skia_color = color.to_skia();
+    paint.set_color(skia_color);
+    paint.anti_alias = true;
+
+    pixmap.fill_path(
+        &path,
+        &paint,
+        tiny_skia::FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+}
+
+/// Stroke a rounded outline without painting over its interior.
+pub fn stroke_rounded_rect(pixmap: &mut PixmapMut<'_>, r: Rect, radius: f32, color: Color) {
+    let Some(path) = rounded_rect(r.x, r.y, r.width, r.height, radius) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(color.to_skia());
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &Stroke::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
+fn rounded_rect(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<Path> {
+    if width <= 0. || height <= 0. {
+        return None;
+    }
     let r = radius.min(width / 2.0).min(height / 2.0);
 
     let mut pb = PathBuilder::new();
@@ -37,21 +75,5 @@ pub fn fill_rounded_rect(
 
     pb.close();
 
-    let path = match pb.finish() {
-        Some(p) => p,
-        None => return,
-    };
-
-    let mut paint = Paint::default();
-    let skia_color = color.to_skia();
-    paint.set_color(skia_color);
-    paint.anti_alias = true;
-
-    pixmap.fill_path(
-        &path,
-        &paint,
-        tiny_skia::FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
+    pb.finish()
 }
