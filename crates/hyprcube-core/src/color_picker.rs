@@ -3,6 +3,7 @@ use tiny_skia::{
 };
 
 use crate::color::Color;
+use crate::control::{paint_button, paint_focus, ControlState, ControlTone};
 use crate::layout::Rect;
 use crate::render::fill_rounded_rect;
 use crate::text::RenderContext;
@@ -134,6 +135,15 @@ impl InlineColorPicker {
             y: bounds.y + COLLAPSED_H + GAP + SV_H + GAP + BAR_H + GAP,
             width: BAR_W,
             height: BAR_H,
+        }
+    }
+
+    fn apply_button_rect(&self, bounds: &Rect) -> Rect {
+        let hex = self.hex_row_rect(bounds);
+        Rect {
+            x: hex.x + hex.width - 56.,
+            width: 54.,
+            ..hex
         }
     }
 
@@ -323,8 +333,7 @@ impl InlineColorPicker {
             .unwrap_or(Color::new(0.804, 0.839, 0.957, 1.0));
         let overlay_color = Color::from_hex(&ctx.palette.colors.overlay)
             .unwrap_or(Color::new(0.424, 0.439, 0.525, 1.0));
-        let accent = Color::from_hex(&ctx.palette.colors.accent)
-            .unwrap_or(Color::new(0.537, 0.706, 0.98, 1.0));
+        let card = Color::from_hex(ctx.palette.colors.card_background()).unwrap_or(surface);
         let font_size = ctx.palette.fonts.size as f32;
 
         let body_y = bounds.y + COLLAPSED_H;
@@ -355,7 +364,7 @@ impl InlineColorPicker {
         );
 
         // Solid surface background
-        fill_rounded_rect(pixmap, body_x, body_y, body_w, body_h, 6.0, surface);
+        fill_rounded_rect(pixmap, body_x, body_y, body_w, body_h, 6.0, card);
 
         let sv = self.sv_rect(bounds);
         let hue_r = self.hue_rect(bounds);
@@ -391,11 +400,8 @@ impl InlineColorPicker {
 
         // Hex input
         let hex_input_w = hex_r.width - 64.0;
-        let hex_border = if self.hex_focused {
-            accent
-        } else {
-            overlay_color
-        };
+        let hex_border =
+            Color::from_hex(ctx.palette.colors.control_border()).unwrap_or(overlay_color);
 
         fill_rounded_rect(
             pixmap,
@@ -426,19 +432,23 @@ impl InlineColorPicker {
             hex_input_w - 16.0,
         );
 
-        // Apply button
-        let btn_x = hex_r.x + hex_input_w + 8.0;
-        let btn_w = 54.0;
-        fill_rounded_rect(pixmap, btn_x, hex_r.y, btn_w, hex_r.height, 6.0, accent);
-        let btn_text_y = hex_r.y + (hex_r.height - font_size * 1.3) / 2.0;
-        ctx.text.draw_text(
+        if self.hex_focused {
+            paint_focus(
+                pixmap,
+                Rect {
+                    width: hex_input_w,
+                    ..hex_r
+                },
+                &ctx.palette.colors,
+            );
+        }
+        paint_button(
             pixmap,
+            ctx,
+            self.apply_button_rect(bounds),
             "Apply",
-            btn_x + 6.0,
-            btn_text_y,
-            font_size,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-            btn_w,
+            ControlTone::Secondary,
+            ControlState::default(),
         );
     }
 }
@@ -630,17 +640,7 @@ impl Widget for InlineColorPicker {
                 }
 
                 if self.expanded {
-                    // Apply button
-                    let hex_r = self.hex_row_rect(bounds);
-                    let hex_input_w = hex_r.width - 64.0;
-                    let btn_x = hex_r.x + hex_input_w + 8.0;
-                    let btn_rect = Rect {
-                        x: btn_x,
-                        y: hex_r.y,
-                        width: 54.0,
-                        height: hex_r.height,
-                    };
-                    if btn_rect.contains(*x, *y) {
+                    if self.apply_button_rect(bounds).contains(*x, *y) {
                         if self.apply_hex() {
                             return EventResponse {
                                 consumed: true,
@@ -657,10 +657,11 @@ impl Widget for InlineColorPicker {
                     }
 
                     // Hex input focus
+                    let hex_r = self.hex_row_rect(bounds);
                     let hex_input_rect = Rect {
                         x: hex_r.x,
                         y: hex_r.y,
-                        width: hex_input_w,
+                        width: hex_r.width - 64.,
                         height: hex_r.height,
                     };
                     if hex_input_rect.contains(*x, *y) {
