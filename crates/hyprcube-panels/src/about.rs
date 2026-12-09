@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn unknown_distribution_gets_a_visible_fallback() {
         let fallback = distro_logo(None, None);
-        assert!(fallback.data().chunks_exact(4).any(|px| px[3] > 0));
+        assert!(fallback.pixels().iter().any(|px| px.alpha() > 0));
         assert_eq!(
             distro_logo(
                 Some("../anything".into()),

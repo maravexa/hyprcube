@@ -1041,9 +1041,9 @@ impl AppearancePanel {
                 }
                 // When a picker expands, close all others.
                 if self.color_pickers[i].expanded {
-                    for j in 0..COLOR_FIELDS.len() {
+                    for (j, picker) in self.color_pickers.iter_mut().enumerate() {
                         if j != i {
-                            self.color_pickers[j].dismiss_overlay();
+                            picker.dismiss_overlay();
                         }
                     }
                 }

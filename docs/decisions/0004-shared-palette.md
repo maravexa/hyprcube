@@ -17,7 +17,6 @@ Colors accept six RGB or eight RGBA hex digits with an optional leading hash. Hy
 
 HyprDeck layers shared colors onto shipped base themes before applying local overrides. HyprSaver builds a gradient named `hyprcube` and selects it when no palette or palette rotation was specified. Saver's explicit palette, playlists, monitor and CLI choices retain their normal precedence.
 
-
 HyprCube ships the canonical Vexa preset in `crates/hyprcube-core/themes/vexa.toml`. Its installer publishes the same file under `share/hyprcube/palettes/vexa.toml`. Consumers search the XDG data directories for this fallback. An explicit shared palette takes precedence. The standalone apps retain their built-in fallback if HyprCube is absent.
 
 Vexa's main six roles describe its midnight drawers, light text and cyan highlights. Optional v1 roles `emphasis`, `muted` and `selection` describe bright cues, secondary text and selected-row fills. Older palettes derive these from accent, overlay and surface. The separate bar roles are `panel_background`, `panel_foreground`, `panel_accent`, `panel_separator`, `panel_active`, `panel_inactive` and `panel_active_text`. Their respective fallbacks are background, foreground, accent, overlay, accent, surface and foreground. Appearance displays and edits every role. Selecting an older preset restores its inherited values.

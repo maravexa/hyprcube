@@ -651,7 +651,7 @@ fn load_preview(path: &str) -> Option<image::RgbaImage> {
 fn draw_image(pixmap: &mut tiny_skia::PixmapMut<'_>, image: &image::RgbaImage, rect: Rect) {
     let (width, height) = image.dimensions();
     let mut source = tiny_skia::Pixmap::new(width, height).expect("non-zero wallpaper image");
-    for (input, output) in image.pixels().zip(source.data_mut().chunks_exact_mut(4)) {
+    for (input, output) in image.pixels().zip(source.data_mut().as_chunks_mut::<4>().0) {
         let [red, green, blue, alpha] = input.0;
         let factor = alpha as f32 / 255.0;
         output.copy_from_slice(&[

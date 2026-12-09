@@ -364,7 +364,12 @@ impl HyprCubeApp {
 
         // Convert RGBA (tiny_skia) → BGRA (Wayland ARGB8888 on little-endian).
         let src = pixmap.data();
-        for (dst, src) in canvas.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        for (dst, src) in canvas
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0)
+        {
             dst[0] = src[2];
             dst[1] = src[1];
             dst[2] = src[0];
