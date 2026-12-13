@@ -23,7 +23,7 @@ wayland-client = "0.31"
 
 # Rendering
 tiny-skia = "0.12"
-resvg = { version = "0.48.1", default-features = false }
+resvg = { version = "0.51.0", default-features = false }
 tempfile = "3"
 cosmic-text = "0.12"
 
